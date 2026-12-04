@@ -101,6 +101,13 @@ nav.tabs a.on{color:var(--gold)}
     </div>
     <div class="card" style="margin-top:14px"><h3>My requests</h3><ul class="list" id="h-requests"></ul></div>
     <div class="card"><h3>Coming holidays</h3><ul class="list" id="h-holidays"></ul></div>
+    <div class="card" id="help-card"><h3>Ask a question</h3>
+      <p class="mut" style="font-size:12px;margin-top:0">How to apply leave, correct attendance, update your details… The answer is a guide; HR has the final word.</p>
+      <label for="help-q">Your question</label><textarea id="help-q" maxlength="500"></textarea>
+      <label for="help-lang">Answer in</label><select id="help-lang"><option>English</option><option>Kannada</option><option>Hindi</option></select>
+      <div class="row"><button class="ghost" onclick="HELP.ask()">Ask</button></div>
+      <div id="help-a" class="note" style="display:none;white-space:pre-wrap"></div>
+    </div>
   </section>
 
   <!-- LEAVE -->
@@ -466,6 +473,27 @@ ESS.load();
 setInterval(() => { if (document.visibilityState === 'visible') ESS.load(); }, 60000);
 window.addEventListener('focus', () => ESS.load());
 fetch('/api/event', { method: 'POST', credentials: 'same-origin', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ kind: 'open', meta: { role: 'employee' } }) }).catch(() => {});
+</script>
+<script>
+'use strict';
+// "Ask a question": a short AI answer about using this app and the leave rules. At most 15 a day on this phone.
+const HELP = {
+  async ask() {
+    const q = document.getElementById('help-q').value.trim(), out = document.getElementById('help-a');
+    if (q.length < 4) { out.textContent = 'Please type your question.'; out.style.display = 'block'; return; }
+    const day = todayISO(), k = 'help-count', c = JSON.parse(localStorage.getItem(k) || '{}');
+    if (c.day === day && c.n >= 15) { out.textContent = 'You have asked 15 questions today. Please try tomorrow or ask your supervisor or HR.'; out.style.display = 'block'; return; }
+    out.textContent = 'Thinking…'; out.style.display = 'block';
+    try {
+      const r = await fetch('/api/ai', { method: 'POST', credentials: 'same-origin', headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ task: 'worker_help', input: { question: q.replace(/\d(?:[ ]?\d){8,}/g, 'XXXX'), language: document.getElementById('help-lang').value, earnedLeaveAvailable: (document.getElementById('h-bal') || {}).textContent || '' } }) });
+      const j = await r.json().catch(() => ({}));
+      if (!r.ok || !j.result) throw new Error(j.message || 'Help is not available right now.');
+      localStorage.setItem(k, JSON.stringify({ day, n: (c.day === day ? c.n : 0) + 1 }));
+      out.textContent = j.result.answer;
+    } catch (e) { out.textContent = e.message; }
+  }
+};
 </script>
 </body>
 </html>

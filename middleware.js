@@ -122,7 +122,47 @@ const AI_TASKS = {
   // 7. headcount suggestion on the requisition form
   headcount: { roles: LINE, effort: 'low', max: 2000,
     system: 'Suggest how many people to request for this position in this department, from the current headcount, absence, people leaving, open requisitions and the count the requester typed. Keep it practical and explain in two or three short lines.',
-    schema: S({ suggested: NUM, low: NUM, high: NUM, reasoning: STR }) }
+    schema: S({ suggested: NUM, low: NUM, high: NUM, reasoning: STR }) },
+  // ---- second round: each one prepares a step; the same person still decides ----
+  compliance_check: { roles: HR, effort: 'medium', max: 4000, files: true,
+    system: 'The attached documents are a contractor\'s statutory papers for one month (PF / ESI challans, ECR, or similar). Compare what they show with the app\'s payroll figures for that contractor and month: number of employees covered, PF and ESI amounts, month, and the licence limit on workers. List each check as ok, differs or not shown.',
+    schema: S({ summary: STR, checks: ARR(S({ check: STR, document: STR, app: STR, result: { type: 'string', enum: ['ok', 'differs', 'not shown'] } })) }) },
+  interview_kit: { roles: LINE, effort: 'low', max: 2500,
+    system: 'Prepare a short interview kit for this position on a factory floor: practical questions to test the skill and grade asked for, safety questions, and a scorecard of 4-6 criteria the interviewer rates 1-5. No questions about personal life, religion, caste, marriage or family plans.',
+    schema: S({ questions: ARR(STR), safety: ARR(STR), scorecard: ARR(STR) }) },
+  salary_suggest: { roles: HR, effort: 'low', max: 2000,
+    system: 'Suggest a monthly gross salary for this selected candidate from the grade budget, the salaries of current employees in the same designation and grade (numbers only), and the interview results. Stay within the grade budget unless the data clearly justifies otherwise, and say so. The HR Head decides.',
+    schema: S({ suggested: NUM, low: NUM, high: NUM, reasoning: STR }) },
+  ticket_route: { roles: ['hr_admin', 'gm_production', 'production_manager', 'supervisor', 'contractor'], effort: 'low', max: 1000,
+    system: 'Pick the department (only from the list given) and the priority (Normal, High or Urgent) for this new internal ticket. Urgent only for safety, injury, legal or wage-payment problems.',
+    schema: S({ department: STR, priority: { type: 'string', enum: ['Normal', 'High', 'Urgent'] }, reason: STR }) },
+  announcement_draft: { roles: LINE, effort: 'low', max: 1500,
+    system: 'Write a short, clear announcement for factory staff and contractors from the notes given: a title of a few words and a body of 2-5 short sentences. Simple English that is easy to translate.',
+    schema: S({ title: STR, body: STR }) },
+  req_draft: { roles: LINE, effort: 'low', max: 1500,
+    system: 'Draft the "why needed" and the justification for this manpower requisition from the details given, in 2-3 plain sentences each, and list warnings (a similar open requisition, over the grade budget, headcount already at strength). Only use the facts given.',
+    schema: S({ why: STR, justification: STR, warnings: ARR(STR) }) },
+  change_check: { roles: HR, effort: 'low', max: 1500,
+    system: 'A contractor asked to change an employee\'s details. Compare the requested new values with the text read from the employee\'s supporting document (numbers are masked to their last 4 digits; compare those). Say whether the document supports the change.',
+    schema: S({ verdict: { type: 'string', enum: ['supports the change', 'does not match', 'cannot tell'] }, notes: STR }) },
+  exit_review: { roles: ['hr_admin', 'production_manager', 'supervisor', 'gm_production'], effort: 'low', max: 2000,
+    system: 'Review this separation: summarise it, say whether it reads as a normal resignation, absconding, termination or contract end, and list what to check before the full and final settlement (notice served, PPE and assets returned, last attendance, pending dues).',
+    schema: S({ type: { type: 'string', enum: ['resignation', 'absconding', 'termination', 'contract end', 'unclear'] }, summary: STR, fnfChecks: ARR(STR) }) },
+  notice_letter: { roles: HR, effort: 'low', max: 1500,
+    system: 'Draft a short, polite letter to the contractor about an employee who has not reported for work, asking them to contact the employee and confirm within 3 days whether the employee will return. Leave [square brackets] for anything HR must fill in. Do not accuse the employee.',
+    schema: S({ subject: STR, letter: STR }) },
+  leave_advice: { roles: ['hr_admin', 'production_manager', 'supervisor', 'gm_production'], effort: 'low', max: 1000,
+    system: 'Advise the approver on this leave or attendance-correction request from the facts given: leave balance, days asked, how many others in the team are away those days, and recent attendance. Recommend approve, check first, or reject, with one short reason. The approver decides.',
+    schema: S({ advice: { type: 'string', enum: ['approve', 'check first', 'reject'] }, reason: STR }) },
+  invoice_read: { roles: HR, effort: 'medium', max: 3000, files: true,
+    system: 'Read the attached contractor invoice and compare it with the app\'s figures for the same contractor and month (wages, employer PF / ESI, service charge, GST, total, number of workers). List every difference.',
+    schema: S({ invoiceNo: STR, period: STR, read: S({ wages: NUM, employerPfEsi: NUM, serviceCharge: NUM, gst: NUM, total: NUM, workers: NUM }), differences: ARR(STR), summary: STR }) },
+  ppe_forecast: { roles: LINE, effort: 'low', max: 2000,
+    system: 'From the PPE stock, what was issued in the last 90 days and the joinings expected (open requisitions and approved candidates), suggest how much of each item to reorder now so stock lasts about 60 days.',
+    schema: S({ items: ARR(S({ item: STR, inStock: NUM, suggestedOrder: NUM, reason: STR })), summary: STR }) },
+  worker_help: { roles: ['employee'], effort: 'low', max: 800,
+    system: 'You answer questions from a contract worker using the Aristo worker app (/me). The app lets them: check in and out, see this month\'s check-ins, apply for leave (it goes to the supervisor, then HR), ask for an attendance correction, request a change to their profile (goes to HR), see their payslip details, and resign. Earned leave is 1 day for every 20 days worked, after 240 days worked. Answer in the language asked for, in 1-4 short sentences. For pay, PF, ESI or personal disputes, tell them to raise it with HR or their contractor. Never promise a decision.',
+    schema: S({ answer: STR }) }
 };
 // cut long digit runs (Aadhaar, bank account, phone) to their last 4, and drop fields that hold such numbers
 const maskText = t => String(t).replace(/\d(?:[ ]?\d){8,}/g, m => 'XXXX' + m.replace(/\D/g, '').slice(-4));
@@ -147,7 +187,8 @@ async function aiRoute(body, s) {
     for (const id of (Array.isArray(body.docIds) ? body.docIds : []).slice(0, 4)) {
       const r = await call('cw_doc_get', { p_user: s.user, p_key: s.key, p_id: String(id) });
       const d = r.ok && r.data && typeof r.data === 'object' ? r.data : null;
-      if (!d || !d.data || d.kind === 'aadhaar' || d.data.length > 7000000) continue;   // an Aadhaar card is never sent
+      // Aadhaar, PAN and bank papers are never sent (the app reads them on the HR computer and sends only masked text)
+      if (!d || !d.data || ['aadhaar', 'pan', 'bank'].includes(d.kind) || d.data.length > 7000000) continue;
       if (d.mime === 'application/pdf') content.push({ type: 'document', source: { type: 'base64', media_type: 'application/pdf', data: d.data }, title: String(d.name || 'document').slice(0, 120) });
       else if (/^image\/(png|jpeg|gif|webp)$/.test(d.mime)) content.push({ type: 'image', source: { type: 'base64', media_type: d.mime, data: d.data } });
     }
