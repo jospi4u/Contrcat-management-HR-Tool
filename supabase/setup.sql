@@ -286,7 +286,7 @@ language sql stable as $$
   select case when r.collection in ('announcements', 'tickets', 'ppeRequests', 'ppeStock') then cw_social_read(u, r) else
   case (case when u.role = 'admin' then 'hr_admin' else u.role end)
     when 'hr_admin' then true
-    when 'gm_production' then r.collection in ('requisitions','candidates','workers',
+    when 'gm_production' then r.collection in ('requisitions','candidates','workers','reqAccepts',
                                                -- GM dashboard: attendance and attrition across all divisions (no payroll)
                                                'attendanceRecords','punches','leaveRequests','resignations')
       -- a GM who is also a division's HOD (division set on the login) sees that division like its HOD does
@@ -295,7 +295,8 @@ language sql stable as $$
       (r.collection in ('workers','pendingSubmissions','candidates','resignations','payrollRuns',
                         'wageRegisters','invoices','attendanceRecords','exitClearances',
                         'punches','leaveRequests',   -- contractor dashboard: their own workers present / on leave today
-                        'contractorDocs')            -- Document Center: their own agreements, licence, Form II
+                        'contractorDocs',            -- Document Center: their own agreements, licence, Form II
+                        'reqAccepts')                -- requisitions they have accepted
         and cw_norm(r.contractor) = cw_norm(u.contractor))
       or (r.collection = 'requisitions' and exists (
             select 1 from jsonb_array_elements_text(coalesce(r.data->'assignedContractors', '[]'::jsonb)) a
@@ -305,7 +306,7 @@ language sql stable as $$
       or (r.collection in ('attendanceRecords','payrollRuns','leaveRequests','regularizations','profileChanges','resignations','punches')
           and coalesce(r.emp_id, r.data->>'empId') = u.emp_id)
     else -- production_manager, supervisor
-      r.collection in ('workers','requisitions','resignations','exitClearances','attendanceRecords','candidates',
+      r.collection in ('workers','requisitions','resignations','exitClearances','attendanceRecords','candidates','reqAccepts',
                        'leaveRequests','regularizations','punches')
         and cw_in_div(u.division, r.division)
   end end
@@ -323,6 +324,7 @@ returns boolean language sql stable as $$
         p_coll in ('pendingSubmissions','candidates','resignations')
         or (p_coll = 'payrollRuns' and prev.collection is not null)      -- confirm / query existing rows only
         or (p_coll = 'invoices' and (prev is null or prev.collection is null))  -- raise new invoices only
+        or (p_coll = 'reqAccepts' and (prev is null or prev.collection is null))  -- accept an assigned requisition (once)
       )
     when 'gm_production' then (p_coll = 'requisitions' and prev.collection is not null)
       -- GM who is also a division's HOD: the HOD's rights in that division
@@ -456,6 +458,12 @@ begin
       elsif coalesce(prev.data->>'status', '') = 'HR Interview Scheduled' and coalesce(d->>'status', '') = 'HR Interview Scheduled' then
         -- the contractor confirms the candidate will attend the scheduled interview
         d := prev.data || jsonb_build_object('contractorAck', d->'contractorAck', 'history', d->'history');
+      elsif coalesce(prev.data->>'status', '') = 'Approved for Onboarding' and coalesce(d->>'status', '') = 'Approved for Onboarding' then
+        -- after the HR Head's approval the contractor submits the proposed joining date
+        d := prev.data || jsonb_build_object('proposedJoin', d->'proposedJoin', 'history', d->'history');
+      elsif coalesce(prev.data->>'status', '') = 'Supervisor Interview' and coalesce(d->>'status', '') = 'Supervisor Interview' then
+        -- the contractor confirms the candidate is lined up for the Supervisor's interview
+        d := prev.data || jsonb_build_object('contractorSupAck', d->'contractorSupAck', 'history', d->'history');
       -- otherwise contractors submit or resubmit; they can't move a candidate further along
       elsif coalesce(d->>'status', '') <> 'Submitted'
          or (prev.collection is not null and coalesce(prev.data->>'status', '') not in ('Submitted', 'Returned to Contractor')) then
@@ -464,10 +472,14 @@ begin
     end if;
     if x->>'c' = 'candidates' and u.role in ('production_manager', 'supervisor', 'gm_production') then
       -- each interview panel records only its own step; candidate details stay as submitted
-      if coalesce(prev.data->>'status', '') = 'Supervisor Interview'
-         and coalesce(d->>'status', '') in ('Supervisor Interview', 'PM Review', 'Rejected by Supervisor') then
+      if coalesce(prev.data->>'status', '') in ('Supervisor Interview', 'On Hold by Supervisor')
+         and coalesce(d->>'status', '') in ('Supervisor Interview', 'PM Review', 'Rejected by Supervisor', 'HR Officer Verification', 'On Hold by Supervisor') then
+        -- confirm the interview date (24 hours), then Selected (to the HR Officer) / Rejected / Hold
         d := prev.data || jsonb_build_object('status', d->'status', 'supInterview', d->'supInterview', 'recommendedGrade', d->'recommendedGrade',
                                              'history', d->'history', 'stageAt', d->'stageAt');
+      elsif coalesce(prev.data->>'status', '') = 'Onboarded' and coalesce(d->>'status', '') = 'Onboarded' then
+        -- the Supervisor confirms the new employee reported for duty
+        d := prev.data || jsonb_build_object('reportedDuty', d->'reportedDuty', 'history', d->'history');
       elsif u.role in ('production_manager', 'gm_production') and coalesce(prev.data->>'status', '') = 'PM Review'
          and coalesce(d->>'status', '') in ('PM Review', 'HR Officer Verification', 'Rejected by PM') then
         d := prev.data || jsonb_build_object('status', d->'status', 'pmReview', d->'pmReview', 'recommendedGrade', d->'recommendedGrade',
@@ -835,12 +847,14 @@ begin
     if st = 'Submitted' then msgs := msgs || jsonb_build_array(cw_mail_msg(hr, 'New candidate: ' || nm, 'A contractor has submitted a candidate for screening.', info));
     elsif st = 'Returned to Contractor' then msgs := msgs || jsonb_build_array(cw_mail_msg(cw_mail_to(array['contractor'], null, cn, null), 'Candidate returned: ' || nm, 'HR sent the candidate back for corrections: ' || coalesce(d->>'hrRemarks', ''), info));
     elsif st = 'HR Interview Scheduled' then msgs := msgs || jsonb_build_array(cw_mail_msg(cw_mail_to(array['contractor'], null, cn, null), 'HR interview: ' || nm, 'HR has scheduled an interview. Please make sure the candidate attends.', info || jsonb_strip_nulls(jsonb_build_object('Interview', concat_ws(' ', d->'hrInterview'->>'scheduled', d->'hrInterview'->>'time')))));
-    elsif st = 'Supervisor Interview' then msgs := msgs || jsonb_build_array(cw_mail_msg(cw_mail_to(array['supervisor'], dv, null, null), 'Interview needed: ' || nm, 'HR has selected this candidate. Please hold the department interview within one working day.', info));
+    elsif st = 'Supervisor Interview' then msgs := msgs || jsonb_build_array(cw_mail_msg(cw_mail_to(array['supervisor'], dv, null, null), 'Interview needed: ' || nm, 'HR has shortlisted this candidate. Please confirm the interview date in the app within 24 hours.', info));
     elsif st = 'PM Review' then msgs := msgs || jsonb_build_array(cw_mail_msg(cw_mail_to(array['production_manager'], dv, null, null), 'Approval needed: ' || nm, 'The Supervisor has selected this candidate. Please verify and approve the grade.', info || jsonb_strip_nulls(jsonb_build_object('Recommended grade', d->>'recommendedGrade'))));
-    elsif st in ('HR Officer Verification', 'Returned for Clarification') then msgs := msgs || jsonb_build_array(cw_mail_msg(hr, 'Verify candidate: ' || nm, case when st = 'Returned for Clarification' then 'The HR Head asked for clarification.' else 'Production has approved this candidate. Please verify and forward to the HR Head.' end, info));
+    elsif st in ('HR Officer Verification', 'Returned for Clarification') then msgs := msgs || jsonb_build_array(cw_mail_msg(hr, 'Verify candidate: ' || nm, case when st = 'Returned for Clarification' then 'The HR Head asked for clarification.' else 'Production has selected this candidate. Please re-verify the documents, finalise designation and salary, and submit to the HR Head.' end, info));
     elsif st = 'HR Head Approval' then msgs := msgs || jsonb_build_array(cw_mail_msg(cw_mail_to(null, null, null, cw_setting_users('admin_hr_heads', null)), 'HR Head approval: ' || nm, 'A candidate is waiting for your final approval and salary fixing.', info));
-    elsif st = 'Approved for Onboarding' then msgs := msgs || jsonb_build_array(cw_mail_msg(cw_mail_to(array['contractor'], null, cn, null) || hr, 'Approved: ' || nm, 'The candidate is approved. Please confirm the actual joining date in the app.', info));
+    elsif st = 'Approved for Onboarding' then msgs := msgs || jsonb_build_array(cw_mail_msg(cw_mail_to(array['contractor'], null, cn, null) || hr, 'Approved: ' || nm, 'The candidate is approved by the HR Head. Please submit the proposed joining date in the app.', info));
     elsif st = 'Joined' then msgs := msgs || jsonb_build_array(cw_mail_msg(hr || cw_mail_to(array['supervisor'], dv, null, null), 'Joined: ' || nm, 'The contractor has confirmed the employee joined.', info || jsonb_strip_nulls(jsonb_build_object('Joined on', d->'joining'->>'date'))));
+    elsif st = 'On Hold by Supervisor' then msgs := msgs || jsonb_build_array(cw_mail_msg(hr || cw_mail_to(array['contractor'], null, cn, null), 'On hold: ' || nm, 'The Supervisor has put this candidate on hold for further discussion.', info));
+    elsif st = 'Onboarded' then msgs := msgs || jsonb_build_array(cw_mail_msg(cw_mail_to(array['supervisor', 'production_manager'], dv, null, null) || cw_mail_to(array['contractor'], null, cn, null), 'Onboarded: ' || nm, 'HR has completed onboarding. Supervisor: please confirm in the app when the employee reports for duty.', info || jsonb_strip_nulls(jsonb_build_object('Employee ID', d->>'workerEmpId', 'Joined on', d->'joining'->>'date')))));
     elsif st like 'Rejected%' then msgs := msgs || jsonb_build_array(cw_mail_msg(cw_mail_to(array['contractor'], null, cn, null), 'Candidate not selected: ' || nm, st || '.', info));
     end if;
 
@@ -865,7 +879,8 @@ begin
     end if;
 
   elsif c = 'pendingSubmissions' then
-    if st = 'Pending HR Verification' then msgs := msgs || jsonb_build_array(cw_mail_msg(hr, 'Verify new employee: ' || nm, 'A contractor has registered a new employee for HR verification.', info));
+    if st = 'Pending HR Verification' and d->>'kind' = 'update' then msgs := msgs || jsonb_build_array(cw_mail_msg(hr, 'Employee update request: ' || nm, 'A contractor has requested changes to an employee. Please approve or reject them in Employee Management.', info));
+    elsif st = 'Pending HR Verification' then msgs := msgs || jsonb_build_array(cw_mail_msg(hr, 'Verify new employee: ' || nm, 'A contractor has registered a new employee for HR verification.', info));
     elsif st in ('Returned for Correction', 'Rejected') then msgs := msgs || jsonb_build_array(cw_mail_msg(cw_mail_to(array['contractor'], null, cn, null), 'Registration ' || lower(st) || ': ' || nm, coalesce(nullif(d->>'hrRemarks', ''), st), info));
     end if;
 
