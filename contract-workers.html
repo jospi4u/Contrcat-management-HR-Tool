@@ -7824,6 +7824,476 @@
             HRM.t_cupdate = function (w) { return WF2.updForm(w); };
         })();
 
+        /* =====================================================================
+           AI help and rule-based automation (added on top; nothing above is changed)
+           - AI answers come from /api/ai on the server (the key never reaches the browser). They are
+             suggestions: a person confirms each one, and the audit log records "confirmed by <name>".
+           - Rules (no AI): eSSL attendance import, attendance alerts, auto-escalation of the 24-hour and
+             7-day timers to the Production Manager and HR Head, and auto-approval of low-risk contractor
+             updates (mobile, emergency contact, addresses) with HR informed.
+           ===================================================================== */
+        var AIX = {
+            last: {},
+            me() { return PIPE.meName(); },
+            viewer() { return !!(signedInUser && signedInUser.access === 'viewer'); },
+            hr() { return currentRole === 'hr_admin' && !this.viewer(); },
+            line() { return ['hr_admin', 'gm_production', 'production_manager', 'supervisor'].includes(currentRole) && !this.viewer(); },
+            inDiv(d) { return String(currentDivision || '').split('|').map(s => s.trim()).includes(d); },
+            mask(t) { return String(t || '').replace(/\d(?:[ ]?\d){8,}/g, m => 'XXXX' + m.replace(/\D/g, '').slice(-4)); },
+            async ask(task, input, docIds) {
+                const r = await fetch('/api/ai', { method: 'POST', credentials: 'same-origin', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ task, input, docIds: docIds || [] }) });
+                let d = null; try { d = await r.json(); } catch (e) { }
+                if (!r.ok || !d || !d.ok) throw new Error((d && d.message) || 'The AI could not answer (' + r.status + ').');
+                return d.result;
+            },
+            async run(boxId, task, input, docIds, render) {
+                const box = document.getElementById(boxId); if (!box) return null;
+                box.innerHTML = '<p class="cw-hint">Asking the AI… this takes a few seconds.</p>';
+                try {
+                    const res = await this.ask(task, input, docIds);
+                    this.last[task] = res;
+                    const b = document.getElementById(boxId); if (b) b.innerHTML = this.frame(render(res));
+                    return res;
+                } catch (e) { const b = document.getElementById(boxId); if (b) b.innerHTML = '<div class="note">' + escH(e.message) + '</div>'; return null; }
+            },
+            frame(html) { return '<div class="cw-panel aix-box" style="border-left:3px solid var(--aw-gold);margin:8px 0"><div style="font-size:11px;letter-spacing:1px;text-transform:uppercase;color:var(--aw-gold);margin-bottom:6px">✦ AI suggestion — check it before you use it</div>' + html + '</div>'; },
+            btn(label, onclick) { return '<button type="button" class="cw-btn-ghost aix-btn" onclick="' + onclick + '">✦ ' + escH(label) + '</button>'; },
+            sev(l) { return '<span class="badge ' + (l === 'high' || l === 'mismatch' || l === 'weak' ? 'badge-danger' : l === 'medium' || l === 'minor' || l === 'minor differences' || l === 'possible' ? 'badge-pending' : l === 'match' || l === 'strong' ? 'badge-active' : 'badge-neutral') + '">' + escH(l) + '</span>'; },
+            ul(a) { return (a || []).length ? '<ul style="margin:4px 0 8px;padding-left:18px;font-size:12px">' + a.map(x => '<li>' + escH(x) + '</li>').join('') + '</ul>' : ''; },
+            stamp(o) { return o && o.confirmedBy ? '<div style="font-size:11px;color:var(--aw-muted)">Suggested by AI, confirmed by ' + escH(o.confirmedBy) + ' · ' + escH(WF2.when(o.at)) + '</div>' : ''; },
+            confirmed(what) { addAudit('AI suggestion — ' + what + ' — confirmed by ' + this.me()); persistAll(); },
+
+            /* ---------- 1. payroll vs attendance vs invoice (rules find; AI explains and ranks) ---------- */
+            payIssues(period) {
+                const R = rateConfig, paidDays = R.paidDays > 0 ? R.paidDays : 26, out = [];
+                const add = (ref, kind, text, amount) => out.push({ ref, kind, text, amount: Math.round(amount || 0) });
+                const att = attendanceRecords.filter(a => a.period === period), pay = payrollRuns.filter(p => p.period === period);
+                const [mn, yr] = String(period).split(' '), dim = new Date(+yr, MONTHS.indexOf(mn) + 1, 0).getDate() || 31;
+                if (att.length) workers.filter(w => isWorking(w.status)).forEach(w => { if (!att.some(a => a.empId === w.empId)) add(w.empId, 'No attendance', 'Working employee has no attendance for ' + period); });
+                att.forEach(a => {
+                    const w = workers.find(x => x.empId === a.empId);
+                    if (+a.presentDays > dim) add(a.empId, 'Extra days', 'Attendance shows ' + a.presentDays + ' present days; the month has ' + dim);
+                    if (!w) add(a.empId, 'Unknown employee', 'Attendance for an Emp ID that is not in the master');
+                    else if (!isWorking(w.status)) add(a.empId, 'Not working', 'Attendance for an employee marked ' + w.status);
+                    if (+a.otHrs > 60) add(a.empId, 'High OT', a.otHrs + ' OT hours in one month');
+                });
+                pay.forEach(p => {
+                    const a = att.find(x => x.empId === p.empId), w = workers.find(x => x.empId === p.empId);
+                    if (!a) add(p.empId, 'Paid without attendance', 'Payroll row has no attendance record', p.gross);
+                    else {
+                        if (+p.presentDays !== +a.presentDays) add(p.empId, 'Days differ', 'Payroll uses ' + p.presentDays + ' days; attendance has ' + a.presentDays);
+                        if (+p.otHrs !== +a.otHrs) add(p.empId, 'OT differs', 'Payroll OT ' + p.otHrs + ' h; attendance ' + a.otHrs + ' h');
+                    }
+                    if (w) {
+                        const exp = Math.round((parseFloat(w.basicDa) || 0) * Math.min((a ? a.presentDays : p.presentDays) / paidDays, 1));
+                        if (Math.abs(exp - (p.basicDa || 0)) > 1) add(p.empId, 'Wrong rate', 'Basic+DA paid ₹' + fmt(p.basicDa) + '; the master rate gives ₹' + fmt(exp), (p.basicDa || 0) - exp);
+                        if ((parseFloat(w.basicDa) || 0) + (parseFloat(w.hra) || 0) <= R.esiLimit && p.gross > 0 && !p.esi) add(p.empId, 'ESI missing', 'Fixed wage is within the ESI limit but no ESI was deducted', p.gross * R.esi / 100);
+                    }
+                    if (p.basicDa > 0 && !p.pf) add(p.empId, 'PF missing', 'No PF deducted on ₹' + fmt(p.basicDa) + ' Basic+DA', p.basicDa * R.pf / 100);
+                    if (Math.abs((p.gross - (p.pf || 0) - (p.esi || 0) - (p.pt || 0)) - p.net) > 1) add(p.empId, 'Net does not add up', 'Gross minus deductions is not the net pay', (p.gross - (p.pf || 0) - (p.esi || 0) - (p.pt || 0)) - p.net);
+                });
+                invoices.filter(i => i.period === period).forEach(inv => {
+                    const rows = pay.filter(p => p.contractor === inv.contractor), t = wageTotals(rows), ref = inv.invoiceNo + ' · ' + inv.contractor;
+                    if (!rows.length) add(ref, 'Invoice without payroll', 'No payroll rows for this contractor in ' + period, inv.total);
+                    if (Math.abs(inv.wageAmount - t.gross) > 1) add(ref, 'Invoice wages differ', 'Invoice ₹' + fmt(inv.wageAmount) + '; payroll gross ₹' + fmt(t.gross), inv.wageAmount - t.gross);
+                    if (Math.abs((inv.employerContrib || 0) - t.employer) > 1) add(ref, 'Employer PF/ESI differs', 'Invoice ₹' + fmt(inv.employerContrib) + '; payroll ₹' + fmt(t.employer), (inv.employerContrib || 0) - t.employer);
+                    const rate = inv.serviceRate != null ? inv.serviceRate : rateConfig.service, svc = Math.round(inv.wageAmount * rate / 100);
+                    if (Math.abs(svc - (inv.serviceCharge || 0)) > 1) add(ref, 'Service charge', 'Charged ₹' + fmt(inv.serviceCharge) + '; ' + rate + '% of wages is ₹' + fmt(svc), (inv.serviceCharge || 0) - svc);
+                    const tax = inv.taxableValue != null ? inv.taxableValue : inv.wageAmount + (inv.employerContrib || 0) + (inv.serviceCharge || 0);
+                    if (inv.gst != null && Math.abs(Math.round(tax * inv.gstRate / 100) - inv.gst) > 1) add(ref, 'GST', 'GST ₹' + fmt(inv.gst) + ' is not ' + inv.gstRate + '% of ₹' + fmt(tax), inv.gst - Math.round(tax * inv.gstRate / 100));
+                    if (Math.abs(tax + (inv.gst || 0) - inv.total) > 1) add(ref, 'Total does not add up', 'Taxable value + GST is not the invoice total', inv.total - tax - (inv.gst || 0));
+                });
+                wageRegisters.filter(w => w.period === period).forEach(wr => { const t = wageTotals(pay.filter(p => p.contractor === wr.contractor)); if (Math.abs((wr.gross || 0) - t.gross) > 1) add(wr.contractor, 'Wage register differs', 'Final wage register ₹' + fmt(wr.gross) + '; payroll now ₹' + fmt(t.gross), (wr.gross || 0) - t.gross); });
+                return out;
+            },
+            payRender() {
+                const el = document.getElementById('aix-pay'); if (!el) return;
+                if (!this.hr()) { el.innerHTML = ''; return; }
+                el.innerHTML = '<div class="section-header">Payroll vs attendance vs invoice check — ' + escH(CURRENT_PERIOD) + '</div>' +
+                    '<p class="cw-hint">The app checks every row by rule (days, OT, rate, PF / ESI, invoice totals). The AI then explains the differences and ranks them; you confirm what you accept.</p>' +
+                    '<div class="cw-decision"><button type="button" onclick="AIX.payCheck()">Run the check</button></div><div id="aix-pay-out"></div>';
+            },
+            payCheck() {
+                const iss = this.payIssues(CURRENT_PERIOD), out = document.getElementById('aix-pay-out'); if (!out) return;
+                this.issues = iss;
+                out.innerHTML = (iss.length ? '<p style="font-size:13px"><b>' + iss.length + '</b> difference(s) found by rule.</p>' : '<p style="font-size:13px">No differences found by rule for ' + escH(CURRENT_PERIOD) + '.</p>') +
+                    DASH.table(['Emp ID / invoice', 'Check', 'Detail', 'Amount ₹'], iss.slice(0, 300).map(i => [escH(i.ref), escH(i.kind), escH(i.text), i.amount ? fmt(i.amount) : '-']), 'Nothing to show.') +
+                    '<div class="cw-decision">' + this.btn('Ask AI to explain and rank', 'AIX.payAI()') + '</div><div id="aix-pay-ai"></div>';
+                addAudit('HR ran the payroll vs attendance vs invoice check for ' + CURRENT_PERIOD + ' (' + iss.length + ' differences)');
+            },
+            payAI() {
+                const period = CURRENT_PERIOD, pay = payrollRuns.filter(p => p.period === period);
+                const cons = Array.from(new Set(pay.map(p => p.contractor))).map(c => { const t = wageTotals(pay.filter(p => p.contractor === c)), inv = invoices.find(i => i.period === period && i.contractor === c); return { contractor: c, workers: pay.filter(p => p.contractor === c).length, gross: t.gross, net: t.net, employerPfEsi: t.employer, invoice: inv ? { no: inv.invoiceNo, wages: inv.wageAmount, employer: inv.employerContrib, service: inv.serviceCharge, gst: inv.gst, total: inv.total, status: inv.status } : null }; });
+                const R = rateConfig;
+                this.run('aix-pay-ai', 'payroll_check', { period, rates: { pfPercent: R.pf, esiPercent: R.esi, pfEmployerPercent: R.pfEr, esiEmployerPercent: R.esiEr, pfCeiling: R.pfCeiling, esiLimit: R.esiLimit, paidDays: R.paidDays, servicePercent: R.service, gstPercent: R.gst },
+                    attendanceVerified: !!verifiedPeriods[period], issues: (this.issues || []).slice(0, 200), contractors: cons }, [], res => {
+                    this.payItems = res.items || [];
+                    return '<p style="font-size:13px">' + escH(res.summary) + '</p>' + DASH.table(['', 'Ref', 'Finding', 'Suggested action', ''], this.payItems.map((x, i) => [this.sev(x.severity), escH(x.ref), escH(x.finding), escH(x.action),
+                        '<span id="aix-pc-' + i + '"><button type="button" class="action-btn edit" onclick="AIX.payOk(' + i + ')">Confirm</button></span>']), 'The AI found nothing more.') +
+                        '<div class="cw-decision"><button type="button" onclick="AIX.payOk(-1)">Mark the check reviewed</button></div>';
+                });
+            },
+            payOk(i) {
+                if (!this.hr()) return;
+                if (i < 0) { this.confirmed('payroll / attendance / invoice check for ' + CURRENT_PERIOD + ' reviewed'); alert('Recorded: check reviewed by ' + this.me() + '.'); return; }
+                const x = (this.payItems || [])[i]; if (!x) return;
+                this.confirmed('payroll check ' + CURRENT_PERIOD + ': ' + x.ref + ' — ' + x.finding);
+                const s = document.getElementById('aix-pc-' + i); if (s) s.innerHTML = '<span class="badge badge-active">Confirmed by ' + escH(this.me()) + '</span>';
+            },
+
+            /* ---------- 2. Document Center: read licence / agreement dates ---------- */
+            docDates() {
+                const x = DOCC.editing; if (!x || !this.hr()) return; DOCC.grab();
+                this.run('aix-dc', 'doc_dates', { documentType: ((DOCC.TYPES[x.type] || {}).name || x.type || ''), contractor: x.contractor || '' }, (x.files || []).map(f => f.id), r =>
+                    '<div class="cw-detail-grid" style="font-size:12px">' + [['Document', r.docType], ['Number', r.number], ['Issued to', r.party], ['Start / issue date', r.startDate], ['Expiry date', r.expiryDate], ['Max workers', r.maxWorkers]].map(([l, v]) => '<div><span>' + l + '</span>' + escH(v || '-') + '</div>').join('') + '</div>' +
+                    '<p style="font-size:12px">Confidence: ' + this.sev(r.confidence) + (r.notes ? ' · ' + escH(r.notes) : '') + '</p>' +
+                    '<div class="cw-decision"><button type="button" onclick="AIX.useDates()">Use these values</button></div>');
+            },
+            useDates() {
+                const x = DOCC.editing, r = this.last.doc_dates; if (!x || !r || !this.hr()) return;
+                DOCC.grab();
+                const ok = s => /^\d{4}-\d{2}-\d{2}$/.test(s || '');
+                if (ok(r.startDate)) x.regDate = r.startDate;
+                if (ok(r.expiryDate)) x.expiryDate = r.expiryDate;
+                if (r.number && !x.number) x.number = r.number;
+                if (r.maxWorkers) { x.extra = x.extra || []; if (!x.extra.some(e => /max/i.test(e.label || ''))) x.extra.push({ label: 'Max workers allowed', value: r.maxWorkers, kind: 'text' }); }
+                x.aiRead = { at: PIPE.iso(), confirmedBy: this.me(), confidence: r.confidence };
+                addAudit('AI suggestion — dates read from ' + ((DOCC.TYPES[x.type] || {}).name || 'document') + ' of ' + (x.contractor || '') + ' (' + (r.startDate || '-') + ' to ' + (r.expiryDate || '-') + ') — confirmed by ' + this.me());
+                DOCC.formRender();
+            },
+
+            /* ---------- 3, 4, 6a. candidate panels ---------- */
+            candPanel(c, req) {
+                const s = c.status, hr = this.hr(), q = "'" + c.id + "'"; let h = '';
+                const box = id => '<div id="' + id + '-' + c.id + '"></div>';
+                if (hr && (s === ST.SUB || s === ST.HRSCH) && (c.docs || []).some(d => d.kind === 'cv')) {
+                    const a = c.aiCv;
+                    h += '<div class="section-header">CV match (AI)</div>' + (a ? '<p style="font-size:12px">Match <b>' + escH(a.score) + '/100</b> ' + this.sev(a.fit) + ' — ' + escH(a.summary || '') + '</p>' + this.stamp(a) : '') +
+                        '<div class="cw-decision">' + this.btn(a ? 'Match again' : 'Match the CV to the requisition', 'AIX.cvMatch(' + q + ')') + '</div>' + box('aix-cv');
+                }
+                if (hr && s === ST.APPR && WF2.isNew(c)) {
+                    const a = c.aiDocCheck;
+                    h += '<div class="section-header">Document cross-check (AI)</div><p class="cw-hint">Name, date of birth and Aadhaar last 4 digits across the form, CV, certificates and Aadhaar card. The Aadhaar card is read on this computer; only its text with the number cut to the last 4 digits is sent.</p>' +
+                        (a ? '<p style="font-size:12px">Result: ' + this.sev(a.overall) + ' ' + escH(a.notes || '') + '</p>' + this.stamp(a) : '') +
+                        '<div class="cw-decision">' + this.btn(a ? 'Check again' : 'Cross-check the documents', 'AIX.crossCheck(' + q + ')') + '</div>' + box('aix-xc');
+                }
+                if ((s === ST.HEAD && (PIPE.isHead() || currentRole === 'gm_production') && !this.viewer()) || (hr && s === ST.HRV)) {
+                    const a = c.aiSummary;
+                    h += '<div class="section-header">Interview summary (AI)</div>' + (a ? '<p style="font-size:12px">' + escH(a.summary) + '</p>' + this.ul(a.points) + this.stamp(a) : '') +
+                        '<div class="cw-decision">' + this.btn(a ? 'Summarise again' : 'Summarise the interviews', 'AIX.interviewSum(' + q + ')') + '</div>' + box('aix-is');
+                }
+                return h;
+            },
+            cand(id) { return candidates.find(x => x.id === id); },
+            cvMatch(id) {
+                const c = this.cand(id); if (!c || !this.hr()) return;
+                const r = requisitions.find(x => x.id === c.requisitionId) || {};
+                this.run('aix-cv-' + id, 'cv_match', {
+                    requisition: { position: r.position || c.position, department: r.department, division: r.division || c.division, skillGrade: r.skill, experience: r.exp, education: r.education, drivingLicence: r.drivingLicense, training: r.trainingSkill, shift: r.shift },
+                    candidateForm: { education: c.education, passYear: c.passYear, experience: c.experience, skills: c.skills, skillGrade: c.skill, contractorComments: (c.contractorInterview || {}).comments }
+                }, (c.docs || []).filter(d => d.kind === 'cv' || d.kind === 'education').map(d => d.id).slice(0, 3), a =>
+                    '<p style="font-size:13px">Match <b>' + escH(a.score) + '/100</b> ' + this.sev(a.fit) + '</p><p style="font-size:12px">' + escH(a.summary) + '</p>' +
+                    '<b style="font-size:12px">Strengths</b>' + this.ul(a.strengths) + '<b style="font-size:12px">Gaps</b>' + this.ul(a.gaps) + '<b style="font-size:12px">Ask in the interview</b>' + this.ul(a.questions) +
+                    '<div class="cw-decision"><button type="button" onclick="AIX.keep(\'' + id + '\',\'cv\')">Confirm and save to the candidate</button></div>');
+            },
+            async crossCheck(id) {
+                const c = this.cand(id); if (!c || !this.hr()) return;
+                const box = document.getElementById('aix-xc-' + id); if (box) box.innerHTML = '<p class="cw-hint">Reading the Aadhaar card on this computer…</p>';
+                let idText = '';
+                for (const d of (c.docs || []).filter(x => x.kind === 'aadhaar').slice(0, 2)) {
+                    try {
+                        const r = await fetch('/api/doc?id=' + encodeURIComponent(d.id), { credentials: 'same-origin' }); const j = await r.json(); if (!r.ok || !j.data) continue;
+                        const bin = atob(j.data), buf = new Uint8Array(bin.length); for (let i = 0; i < bin.length; i++) buf[i] = bin.charCodeAt(i);
+                        const file = new File([buf], j.name || 'aadhaar', { type: j.mime });
+                        idText += '\n' + (j.mime === 'application/pdf' ? await RECRUIT.pdfText(file) : /^image\//.test(j.mime) ? await RECRUIT.ocr(file) : '');
+                    } catch (e) { }
+                }
+                idText = this.mask(idText).replace(/\n{2,}/g, '\n').slice(0, 2500);
+                this.run('aix-xc-' + id, 'doc_crosscheck', {
+                    form: { name: c.name, dateOfBirth: c.dob, aadhaarLast4: String(c.aadhaar || '').replace(/\D/g, '').slice(-4) },
+                    idCard: 'Aadhaar card — text read by OCR on the HR computer, number cut to its last 4 digits',
+                    idCardText: idText || '(could not be read)'
+                }, (c.docs || []).filter(d => d.kind === 'cv' || d.kind === 'education').map(d => d.id).slice(0, 3), a =>
+                    '<p style="font-size:13px">Overall: ' + this.sev(a.overall) + '</p>' + DASH.table(['Field', 'Values seen', 'Result'], (a.checks || []).map(k => [escH(k.field), escH(k.values), this.sev(k.result)]), '-') +
+                    (a.notes ? '<p style="font-size:12px">' + escH(a.notes) + '</p>' : '') +
+                    '<div class="cw-decision"><button type="button" onclick="AIX.keep(\'' + id + '\',\'xc\')">Confirm and save to the candidate</button></div>');
+            },
+            interviewSum(id) {
+                const c = this.cand(id); if (!c) return;
+                const r = requisitions.find(x => x.id === c.requisitionId) || {};
+                this.run('aix-is-' + id, 'interview_summary', {
+                    position: c.position || r.position, division: c.division, requisitionGrade: r.skill, recommendedGrade: c.recommendedGrade,
+                    history: (c.history || []).slice(-30).map(h => ({ at: h.at, by: h.by, step: h.what, remarks: h.remarks || h.note || '' })),
+                    contractorInterview: (c.contractorInterview || {}).comments, hrInterview: c.hrInterview, supervisorInterview: c.supInterview, pmReview: c.pmReview, hrFinal: c.hrFinal,
+                    documentsVerified: !!c.docVerified, cvMatch: c.aiCv ? { score: c.aiCv.score, fit: c.aiCv.fit } : null, documentCrossCheck: c.aiDocCheck ? c.aiDocCheck.overall : null
+                }, [], a => '<p style="font-size:13px">' + escH(a.summary) + '</p>' + this.ul(a.points) + ((a.openQuestions || []).length ? '<b style="font-size:12px">Open questions</b>' + this.ul(a.openQuestions) : '') +
+                    '<div class="cw-decision"><button type="button" onclick="AIX.keep(\'' + id + '\',\'is\')">Confirm and save to the candidate</button></div>');
+            },
+            keep(id, what) {
+                const c = this.cand(id); if (!c || this.viewer()) return;
+                const key = { cv: 'aiCv', xc: 'aiDocCheck', is: 'aiSummary' }[what], task = { cv: 'cv_match', xc: 'doc_crosscheck', is: 'interview_summary' }[what], r = this.last[task];
+                if (!r) return;
+                c[key] = Object.assign({}, r, { at: PIPE.iso(), confirmedBy: this.me() });
+                const label = { cv: 'CV match ' + r.score + '/100', xc: 'document cross-check: ' + r.overall, is: 'interview summary' }[what];
+                c.history = (c.history || []).concat([{ at: new Date().toLocaleString(), by: this.me(), what: 'AI ' + label + ' — confirmed by ' + this.me() }]);
+                this.confirmed(label + ' for candidate ' + c.name + ' (' + c.id + ')');
+                PIPE.refresh();
+            },
+
+            /* ---------- 6b. ticket reply draft ---------- */
+            ticketDraft(id) {
+                const t = tickets.find(x => x.id === id); if (!t) return;
+                this.run('aix-tk', 'ticket_reply', { subject: t.subject, nature: t.nature, department: t.toDept, priority: t.priority, status: t.status, details: t.details,
+                    history: (t.history || []).slice(-10).map(h => ({ action: h.action, note: h.note || '' })) }, [], a =>
+                    '<textarea id="aix-tk-text" rows="4" style="width:100%">' + escH(a.reply) + '</textarea><div class="cw-decision"><button type="button" onclick="AIX.useDraft(\'' + id + '\')">Use this reply</button></div>');
+            },
+            useDraft(id) {
+                const t = tickets.find(x => x.id === id), n = document.getElementById('tk-note'), d = document.getElementById('aix-tk-text'); if (!t || !n || !d) return;
+                n.value = d.value; n.focus();
+                addAudit('AI suggestion — reply drafted for ticket ' + (t.no || t.id) + ' — reviewed by ' + this.me());
+                const b = document.getElementById('aix-tk'); if (b) b.innerHTML = '<p class="cw-hint">Draft placed in the note box. Edit it if needed, then Save.</p>';
+            },
+
+            /* ---------- 7. headcount suggestion on the requisition form ---------- */
+            headcount() {
+                const v = id => { const e = document.getElementById(id); return e ? e.value.trim() : ''; };
+                const div = v('rq-division') || String(currentDivision || '').split('|')[0], posFull = v('rq-position'), pos = posFull.split('|').pop(), typed = +v('rq-count') || 1;
+                if (!pos) { alert('Choose the department / position first.'); return; }
+                const P = String(pos).toLowerCase(), same = w => [w.designation, w.department, w.position].some(x => x && (String(x).toLowerCase().includes(P) || P.includes(String(x).toLowerCase())));
+                const inD = workers.filter(w => w.division === div), working = inD.filter(w => isWorking(w.status));
+                const since = Date.now() - 90 * 864e5, recent = s => { const t = new Date(s || 0).getTime(); return t && t >= since; };
+                const per = Array.from(new Set(attendanceRecords.map(a => a.period))).sort((a, b) => new Date('1 ' + b) - new Date('1 ' + a))[0];
+                const att = per ? attendanceRecords.filter(a => a.period === per && working.some(w => w.empId === a.empId)) : [];
+                const paid = rateConfig.paidDays || 26, absPct = att.length ? Math.round(100 * att.reduce((s, a) => s + Math.max(0, (a.absentDays != null ? +a.absentDays : paid - a.presentDays)), 0) / (att.length * paid)) : null;
+                const open = requisitions.filter(r => r.division === div && !/Closed|Rejected|Fulfilled|Cancelled/i.test(r.status || '') && (r.position === posFull || String(r.position).split('|').pop().toLowerCase() === P));
+                this.run('aix-hc', 'headcount', {
+                    division: div, position: pos, countTyped: typed, workingInDivision: working.length, workingInThisPosition: working.filter(same).length,
+                    leftOrResignedLast90Days: inD.filter(w => !isWorking(w.status) && (recent(w.lastWorkingDay) || recent(w.dol) || recent(w.exitDate))).length + resignations.filter(r => r.division === div && recent(r.lwd)).length,
+                    absencePercentLastMonth: absPct, openRequisitionsSamePosition: open.map(r => ({ id: r.id, count: r.count, status: r.status })),
+                    candidatesInPipeline: candidates.filter(c => open.some(r => r.id === c.requisitionId) && !/Rejected|Not Joined|Onboarded/.test(c.status)).length
+                }, [], a => '<p style="font-size:13px">Suggested: <b>' + escH(a.suggested) + '</b> (range ' + escH(a.low) + '–' + escH(a.high) + ')</p><p style="font-size:12px">' + escH(a.reasoning) + '</p>' +
+                    '<div class="cw-decision"><button type="button" onclick="AIX.useCount()">Use ' + escH(a.suggested) + '</button></div>');
+            },
+            useCount() {
+                const a = this.last.headcount, e = document.getElementById('rq-count'); if (!a || !e) return;
+                e.value = Math.max(1, Math.round(a.suggested));
+                addAudit('AI suggestion — headcount ' + e.value + ' for ' + ((document.getElementById('rq-position') || {}).value || '') + ' — confirmed by ' + this.me());
+                const b = document.getElementById('aix-hc'); if (b) b.innerHTML = '<p class="cw-hint">Count set to ' + escH(e.value) + '. You can still change it.</p>';
+            },
+
+            /* ---------- eSSL attendance import (rules) ---------- */
+            num(v) { if (v == null || v === '') return 0; if (v instanceof Date) return v.getHours() + v.getMinutes() / 60; const s = String(v).trim(), m = s.match(/^(\d{1,3})[:.](\d{2})$/); if (m && s.includes(':')) return +m[1] + (+m[2]) / 60; const n = parseFloat(s); return isNaN(n) ? 0 : n; },
+            mins(v) {
+                if (v == null || v === '') return null;
+                if (v instanceof Date) return v.getHours() * 60 + v.getMinutes();
+                if (typeof v === 'number') return v < 1 ? Math.round(v * 1440) : null;
+                const m = String(v).match(/(\d{1,2})[:.](\d{2})\s*(am|pm)?/i); if (!m) return null;
+                let h = +m[1]; if (m[3]) { if (/pm/i.test(m[3]) && h < 12) h += 12; if (/am/i.test(m[3]) && h === 12) h = 0; }
+                return h * 60 + (+m[2]);
+            },
+            dkey(v) {
+                if (v instanceof Date) return v.getFullYear() + '-' + String(v.getMonth() + 1).padStart(2, '0') + '-' + String(v.getDate()).padStart(2, '0');
+                if (typeof v === 'number' && v > 20000) { const d = new Date(Math.round((v - 25569) * 864e5)); return this.dkey(new Date(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate())); }
+                const s = String(v || '').trim(); let m = s.match(/^(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})/); if (m) return m[1] + '-' + m[2].padStart(2, '0') + '-' + m[3].padStart(2, '0');
+                m = s.match(/^(\d{1,2})[-/.](\d{1,2}|[A-Za-z]{3})[-/.](\d{2,4})/);   // day first (Indian)
+                if (m) { const mo = isNaN(+m[2]) ? ['jan', 'feb', 'mar', 'apr', 'may', 'jun', 'jul', 'aug', 'sep', 'oct', 'nov', 'dec'].indexOf(m[2].toLowerCase()) + 1 : +m[2]; const y = m[3].length === 2 ? '20' + m[3] : m[3]; return y + '-' + String(mo).padStart(2, '0') + '-' + m[1].padStart(2, '0'); }
+                return '';
+            },
+            findWorker(code) {
+                const c = String(code || '').trim(); if (!c) return null;
+                const w = workers.find(x => String(x.empId).toLowerCase() === c.toLowerCase() || (x.esslCode && String(x.esslCode).toLowerCase() === c.toLowerCase())); if (w) return w;
+                const d = c.replace(/\D/g, ''); if (!d) return null;
+                const hits = workers.filter(x => String(x.empId).replace(/\D/g, '').replace(/^0+/, '') === d.replace(/^0+/, ''));
+                return hits.length === 1 ? hits[0] : null;
+            },
+            async essl(input) {
+                const file = input.files && input.files[0]; input.value = ''; if (!file || !this.hr()) return;
+                const box = document.getElementById('aix-essl-prev'); if (box) box.innerHTML = '<p class="cw-hint">Reading ' + escH(file.name) + '…</p>';
+                try {
+                    await RECRUIT.loadScript(XIMP.LIB);
+                    const wb = XLSX.read(await file.arrayBuffer(), { type: 'array', cellDates: true, raw: /\.csv$/i.test(file.name) });
+                    const rows = XLSX.utils.sheet_to_json(wb.Sheets[wb.SheetNames[0]], { header: 1, raw: true, defval: '' });
+                    const hi = rows.slice(0, 20).findIndex(r => r.some(x => /emp.*(id|code|no)|employee ?(id|code)|e\.? ?code|card ?no|user ?id/i.test(String(x))));
+                    if (hi < 0) throw new Error('Could not find the Emp ID / Employee Code column in the first rows.');
+                    const H = rows[hi].map(x => String(x).toLowerCase().trim()), col = re => H.findIndex(h => re.test(h));
+                    const C = { id: col(/emp.*(id|code|no)|employee ?(id|code)|e\.? ?code|card ?no|user ?id/), date: col(/^(att(endance)? ?)?date$|^date|log ?date|punch ?date/), inT: col(/in ?time|first ?in|check ?in|punch ?in|^in$/),
+                        st: col(/^status$|^att(endance)?( status)?$|^p\/a$/), present: col(/present|p ?days|work(ed|ing)? ?days|paid ?days/), ot: col(/^ot|over ?time|ot ?h/), absent: col(/absent|a ?days/), late: col(/late/) };
+                    if (C.id < 0) throw new Error('No Emp ID column.');
+                    const lateAfter = this.mins((document.getElementById('aix-late') || {}).value || '09:15') || 555;
+                    const [mn, yr] = CURRENT_PERIOD.split(' '), pfx = yr + '-' + String(MONTHS.indexOf(mn) + 1).padStart(2, '0');
+                    const by = new Map(), unknown = new Set(); let skipped = 0;
+                    const daily = C.date >= 0;
+                    rows.slice(hi + 1).forEach(r => {
+                        const code = String(r[C.id] == null ? '' : r[C.id]).trim(); if (!code) return;
+                        const w = this.findWorker(code); if (!w) { unknown.add(code); return; }
+                        let g = by.get(w.empId); if (!g) { g = { empId: w.empId, presentDays: 0, otHrs: 0, absentDays: 0, lateDays: 0, halfDays: 0, days: [] }; by.set(w.empId, g); }
+                        if (daily) {
+                            const dk = this.dkey(r[C.date]); if (dk && dk.slice(0, 7) !== pfx) { skipped++; return; }
+                            const st = C.st >= 0 ? String(r[C.st]).trim().toUpperCase() : '', inM = C.inT >= 0 ? this.mins(r[C.inT]) : null;
+                            let p = 0;
+                            if (/^(½P|HD|P\/2|HALF)/.test(st) || st === 'A/P' || st === 'P/A') { p = 0.5; g.halfDays++; }
+                            else if (/^(P|PP|PR|PRESENT|WOP|HP)/.test(st)) p = 1;
+                            else if (/^(A|AA|ABS|ABSENT)/.test(st)) p = 0;
+                            else if (/^(WO|H|HO|HOL|L|CL|SL|EL|LEAVE|OD)/.test(st)) p = -1;   // off / holiday / leave: neither present nor absent
+                            else p = inM != null ? 1 : 0;
+                            if (p > 0) { g.presentDays += p; if (inM != null && inM > lateAfter) g.lateDays++; }
+                            if (p === 0) g.absentDays++;
+                            if (C.ot >= 0) g.otHrs += this.num(r[C.ot]);
+                            g.days.push({ d: dk, a: p === 0 });
+                        } else {
+                            g.presentDays += this.num(r[C.present]); g.otHrs += C.ot >= 0 ? this.num(r[C.ot]) : 0;
+                            g.absentDays += C.absent >= 0 ? this.num(r[C.absent]) : 0; g.lateDays += C.late >= 0 ? this.num(r[C.late]) : 0;
+                        }
+                    });
+                    by.forEach(g => { let run = 0, best = 0; g.days.sort((a, b) => a.d < b.d ? -1 : 1).forEach(x => { run = x.a ? run + 1 : 0; best = Math.max(best, run); }); g.maxAbsentRun = best; g.otHrs = Math.round(g.otHrs * 10) / 10; delete g.days; });
+                    this.imp = { file: file.name, period: CURRENT_PERIOD, mode: daily ? 'daily log' : 'monthly summary', list: Array.from(by.values()), unknown: Array.from(unknown), skipped };
+                    const t = this.imp;
+                    box.innerHTML = '<p style="font-size:13px"><b>' + t.list.length + '</b> employees read from ' + escH(t.file) + ' (' + t.mode + ') for <b>' + escH(t.period) + '</b>.' +
+                        (t.unknown.length ? ' <span class="badge badge-pending">' + t.unknown.length + ' Emp ID(s) not in the master</span> ' + escH(t.unknown.slice(0, 15).join(', ')) : '') + (t.skipped ? ' ' + t.skipped + ' row(s) from other months skipped.' : '') + '</p>' +
+                        DASH.table(['Emp ID', 'Present', 'Half days', 'Absent', 'Late', 'Longest absence', 'OT hrs'], t.list.slice(0, 15).map(g => [escH(g.empId), g.presentDays, g.halfDays, g.absentDays, g.lateDays, g.maxAbsentRun ? g.maxAbsentRun + ' days' : '-', g.otHrs]), 'Nothing read.') +
+                        (t.list.length > 15 ? '<p class="cw-hint">…and ' + (t.list.length - 15) + ' more.</p>' : '') +
+                        '<div class="cw-decision"><button type="button" onclick="AIX.esslApply()">Use this as the attendance for ' + escH(t.period) + '</button></div>';
+                } catch (e) { if (box) box.innerHTML = '<div class="note">' + escH(e.message || 'The file could not be read.') + '</div>'; }
+            },
+            esslApply() {
+                const t = this.imp; if (!t || !this.hr() || t.period !== CURRENT_PERIOD) return;
+                if (wageRegisters.some(w => w.period === t.period)) { alert('A wage register for ' + t.period + ' is already finalized. Attendance for this period is locked.'); return; }
+                if (!confirm('Replace the attendance for ' + t.period + ' with ' + t.list.length + ' employees from ' + t.file + '?' + (payrollRuns.some(p => p.period === t.period) ? '\nPayroll already exists for this period and must be generated again.' : ''))) return;
+                attendanceRecords = attendanceRecords.filter(a => a.period !== t.period);
+                t.list.forEach(g => attendanceRecords.push(Object.assign({ period: t.period, source: 'eSSL', file: t.file, importedAt: PIPE.iso() }, g)));
+                delete verifiedPeriods[t.period];
+                addAudit('HR imported eSSL attendance for ' + t.period + ' from ' + t.file + ' (' + t.list.length + ' employees, ' + t.unknown.length + ' unknown IDs)');
+                persistAll(); try { updateAttendanceNote(); } catch (e) { }
+                this.imp = null; this.attRender();
+                alert('Attendance for ' + t.period + ' imported. Verify it in the Payroll tab before generating payroll.');
+            },
+
+            /* ---------- 5. attendance alerts (rules flag; AI reviews) ---------- */
+            periods() { return Array.from(new Set(attendanceRecords.map(a => a.period))).sort((a, b) => new Date('1 ' + b) - new Date('1 ' + a)).slice(0, 3); },
+            attFlags() {
+                const per = this.periods(), paid = rateConfig.paidDays || 26, out = [];
+                const mine = workers.filter(w => isWorking(w.status) && (currentRole === 'hr_admin' || currentRole === 'gm_production' || this.inDiv(w.division)));
+                const today = new Date(), dk = d => d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
+                mine.forEach(w => {
+                    const hist = per.map(p => { const a = attendanceRecords.find(x => x.period === p && x.empId === w.empId); return a ? { period: p, present: +a.presentDays || 0, absent: a.absentDays != null ? +a.absentDays : Math.max(0, paid - (+a.presentDays || 0)), late: +a.lateDays || 0, run: +a.maxAbsentRun || 0 } : null; }).filter(Boolean);
+                    const pun = punches.filter(p => p.empId === w.empId && p.date);
+                    const latePunch = pun.filter(p => p.date.slice(0, 7) === dk(today).slice(0, 7) && this.mins(p.in) != null && this.mins(p.in) > 555).length;
+                    let noShow = 0;
+                    if (pun.length) { for (let i = 1; i <= 10; i++) { const d = new Date(today.getTime() - i * 864e5); if (d.getDay() === 0) continue; if (pun.some(p => p.date === dk(d))) break; noShow++; } }
+                    const flags = [], cur = hist[0], prev = hist[1];
+                    if (cur && cur.absent / paid >= 0.2) flags.push('absent ' + cur.absent + ' of ' + paid + ' days in ' + cur.period);
+                    if (cur && cur.late >= 4) flags.push(cur.late + ' late check-ins in ' + cur.period);
+                    if (latePunch >= 4) flags.push(latePunch + ' late app check-ins this month');
+                    if (cur && cur.run >= 3) flags.push(cur.run + ' days absent in a row (absconding risk)');
+                    if (noShow >= 3) flags.push('no check-in for the last ' + noShow + ' working days (absconding risk)');
+                    if (cur && prev && cur.absent >= prev.absent + 3) flags.push('absence rising: ' + prev.absent + ' → ' + cur.absent + ' days');
+                    if (flags.length) out.push({ w, flags, hist, noShow, latePunch, risk: /absconding/.test(flags.join()) ? 'high' : flags.length > 1 ? 'medium' : 'low' });
+                });
+                return out.sort((a, b) => ({ high: 0, medium: 1, low: 2 }[a.risk] - { high: 0, medium: 1, low: 2 }[b.risk]));
+            },
+            attRender() {
+                const el = document.getElementById('aix-att'); if (!el) return;
+                const hr = this.hr(), flags = this.line() ? this.attFlags() : [];
+                this.flags = flags;
+                el.innerHTML = (hr ? '<div class="cw-panel" style="margin-bottom:14px"><div class="section-header" style="margin-top:0">Import eSSL attendance — ' + escH(CURRENT_PERIOD) + '</div>' +
+                    '<p class="cw-hint">Export the attendance report from eSSL (Excel or CSV) and choose it here. Either a <b>daily log</b> (Emp ID, Date, In time and/or Status P / A / HD / WO) or a <b>monthly summary</b> (Emp ID, Present days, OT hours, Absent, Late). The period is the one chosen in the Payroll tab. You see a preview first; nothing changes until you confirm.</p>' +
+                    '<div class="cw-decision"><div class="form-group"><label>Late after</label><input type="time" id="aix-late" value="09:15"></div><label class="cw-pick-btn" style="display:inline-flex">Choose eSSL file<input type="file" accept=".xlsx,.xls,.csv" onchange="AIX.essl(this)"></label></div><div id="aix-essl-prev"></div></div>' : '') +
+                    (this.line() ? '<div class="section-header">Attendance alerts</div><p class="cw-hint">Found by rule from the imported attendance (last 3 months) and the worker app check-ins: absence of 20% or more, 4+ late check-ins, 3+ days absent in a row, rising absence.</p>' +
+                        DASH.table(['Emp ID', 'Name', 'Contractor', 'What the numbers show', ''], flags.slice(0, 200).map(f => [escH(f.w.empId), escH(f.w.name), escH(f.w.contractor || ''), escH(f.flags.join('; ')), this.sev(f.risk)]), 'No alerts. Everyone looks regular.') +
+                        (flags.length ? '<div class="cw-decision">' + this.btn('Ask AI to review the patterns', 'AIX.attAI()') + '</div><div id="aix-att-ai"></div>' : '') : '');
+            },
+            attAI() {
+                const list = (this.flags || []).slice(0, 120).map(f => ({ empId: f.w.empId, division: f.w.division, designation: f.w.designation, months: f.hist, lateAppCheckinsThisMonth: f.latePunch, daysWithoutCheckin: f.noShow, ruleFlags: f.flags }));
+                this.run('aix-att-ai', 'attendance_alerts', { paidDaysPerMonth: rateConfig.paidDays || 26, employees: list }, [], a => {
+                    this.attItems = a.alerts || [];
+                    return '<p style="font-size:13px">' + escH(a.summary) + '</p>' + DASH.table(['', 'Emp ID', 'Pattern', 'Suggested step', ''], this.attItems.map((x, i) => [this.sev(x.risk), escH(x.empId), escH(x.pattern), escH(x.action), '<span id="aix-ac-' + i + '"><button type="button" class="action-btn edit" onclick="AIX.attOk(' + i + ')">Confirm</button></span>']), 'Nothing to add.');
+                });
+            },
+            attOk(i) {
+                const x = (this.attItems || [])[i]; if (!x || this.viewer()) return;
+                this.confirmed('attendance alert ' + x.empId + ': ' + x.pattern + ' → ' + x.action);
+                const s = document.getElementById('aix-ac-' + i); if (s) s.innerHTML = '<span class="badge badge-active">Confirmed by ' + escH(this.me()) + '</span>';
+            },
+
+            /* ---------- auto-escalation (rules) and other notices ---------- */
+            notices() {
+                const r = currentRole, out = [], head = PIPE.isHead(), pm = r === 'production_manager' || r === 'gm_production';
+                if (head || pm) {
+                    candidates.forEach(c => { const t = WF2.sup24(c); if (t && t.late && (head || this.inDiv(c.division))) out.push({ lvl: 'red', text: 'ESCALATED: the Supervisor has not confirmed the interview date for ' + c.name + ' (' + c.division + ') — ' + Math.floor(t.h - 24) + 'h past the 24-hour limit', fn: "PIPE.openCand('" + c.id + "')" }); });
+                    PIPE.assignments().filter(a => a.flag === 'red' && (head || this.inDiv(a.r.division))).forEach(a => out.push({ lvl: 'red', text: 'ESCALATED: no candidates from ' + a.con + ' for ' + a.r.id + ' (' + a.r.position + ', ' + a.r.division + ') after ' + a.days + ' days — 7-day limit passed', fn: "PIPE.go('requisition-tracker')" }));
+                }
+                if (['hr_admin', 'production_manager', 'supervisor'].includes(r)) {
+                    try { this.attFlags().filter(f => f.risk === 'high').slice(0, 10).forEach(f => out.push({ lvl: 'red', text: 'Attendance alert: ' + f.w.name + ' (' + f.w.empId + ') — ' + f.flags.filter(x => /absconding/.test(x)).join('; '), fn: "PIPE.go('attendance')" })); } catch (e) { }
+                }
+                if (r === 'hr_admin') pendingSubmissions.filter(p => p.kind === 'update' && p.status === 'Auto-approved' && PIPE.cdays((p.requestedAt || '').slice(0, 10)) <= 3).forEach(p => out.push({ lvl: 'info', text: 'For information: ' + p.contractor + ' updated ' + Object.keys(p.changes || {}).map(k => WF2.label(k)).join(', ') + ' of ' + p.name + ' (auto-approved)', fn: "PIPE.go('hrm')" }));
+                return out;
+            }
+        };
+
+        (function () {
+            // the AI and rule sections on existing screens
+            const payTab = document.getElementById('payroll-hr-controls');
+            if (payTab) { const d = document.createElement('div'); d.id = 'aix-pay'; payTab.after(d); }
+            const attTab = document.getElementById('attendance');
+            if (attTab) { const d = document.createElement('div'); d.id = 'aix-att'; const h = attTab.querySelector('h2'); if (h) h.after(d); else attTab.prepend(d); }
+            const cnt = document.getElementById('rq-count');
+            if (cnt && cnt.parentNode) { const d = document.createElement('div'); d.id = 'aix-hc-wrap'; d.innerHTML = '<button type="button" class="cw-btn-ghost aix-btn" style="margin-top:6px;font-size:11px;padding:4px 8px" onclick="AIX.headcount()">✦ Suggest headcount (AI)</button><div id="aix-hc"></div>'; cnt.parentNode.appendChild(d); }
+            document.querySelectorAll('nav a[href="#payroll"], nav a[href="#attendance"]').forEach(a => a.addEventListener('click', () => setTimeout(() => { AIX.payRender(); AIX.attRender(); }, 0)));
+            const pc = window.onPeriodChange; if (typeof pc === 'function') window.onPeriodChange = function () { const r = pc.apply(this, arguments); try { AIX.payRender(); AIX.attRender(); } catch (e) { } return r; };
+
+            // candidate screens: CV match, document cross-check, interview summary
+            const actOld = WF2.act.bind(WF2);
+            WF2.act = function (c, req, cur) { const a = actOld(c, req, cur); let x = ''; try { x = AIX.candPanel(c, req || {}); } catch (e) { } return x ? (a !== null ? a : (cur || '')) + x : a; };
+            // 24-hour timer: show it has gone up the line
+            const tb = WF2.timerBadge.bind(WF2);
+            WF2.timerBadge = function (c) { const h = tb(c), t = this.sup24(c); return h + (t && t.late ? ' <span class="badge badge-danger">Escalated to the Production Manager and HR Head</span>' : ''); };
+
+            // Document Center: read the dates with AI
+            const fr = DOCC.formRender.bind(DOCC);
+            DOCC.formRender = function () {
+                fr();
+                try { const x = this.editing, el = document.getElementById('dc-check'); if (!x || !el || !AIX.hr() || !(x.files || []).length) return;
+                    const d = document.createElement('div'); d.innerHTML = AIX.btn('Read the dates from the document', 'AIX.docDates()') + (x.aiRead ? ' <span style="font-size:11px;color:var(--aw-muted)">Dates suggested by AI, confirmed by ' + escH(x.aiRead.confirmedBy) + '</span>' : '') + '<div id="aix-dc"></div>';
+                    el.parentNode.insertBefore(d, el); } catch (e) { }
+            };
+
+            // tickets: draft a reply
+            const sh = SOC.show.bind(SOC);
+            SOC.show = function (id, quiet) {
+                sh(id, quiet);
+                try { const t = tickets.find(x => x.id === id), n = document.getElementById('tk-note'); if (!t || !n || !this.isHandler(t) || !this.OPEN(t.status) || AIX.viewer()) return;
+                    const row = n.closest('.cw-decision'), d = document.createElement('div'); d.innerHTML = AIX.btn('Draft a reply', "AIX.ticketDraft('" + id + "')") + '<div id="aix-tk"></div>'; (row || n).after(d); } catch (e) { }
+            };
+
+            // notifications: escalations, attendance alerts, auto-approved updates
+            const nl = NOTIF.list.bind(NOTIF);
+            NOTIF.list = function () { const out = nl(); try { AIX.notices().forEach(e => e.lvl === 'red' ? out.unshift(e) : out.push(e)); } catch (e) { } return out; };
+
+            // low-risk contractor updates (mobile, emergency contact, addresses) apply at once; HR is informed
+            WF2.LOW = ['mobile', 'emergency', 'presAddr', 'permAddr'];
+            const uf = WF2.updForm.bind(WF2);
+            WF2.updForm = function (w) { return uf(w).replace('Your request goes to HR; the master changes only after HR approves it.', 'Mobile, emergency contact and address changes apply at once and HR is informed. Anything else (bank, salary, status, designation…) goes to HR and changes only after HR approves it.'); };
+            const su = WF2.submitUpd.bind(WF2);
+            WF2.submitUpd = function (empId) {
+                if (currentRole !== 'contractor' || this.viewer()) return;
+                const w = workers.find(x => x.empId === empId); if (!w || cw_normJs(w.contractor) !== cw_normJs(currentContractorName)) return su(empId);
+                const v = id => ((document.getElementById(id) || {}).value || '').trim(), changes = {};
+                this.UPD_FIELDS.forEach(([k]) => { const n = v('cu-' + k); if (n !== String(w[k] == null ? '' : w[k]).trim()) changes[k] = { from: w[k] == null ? '' : String(w[k]), to: n }; });
+                const keys = Object.keys(changes), st = v('cu-status');
+                if (!keys.length || (st && st !== (w.status || 'Active')) || keys.some(k => !this.LOW.includes(k))) return su(empId);
+                const remarks = v('cu-remarks'); if (!remarks) { alert('Please give the reason for the change.'); return; }
+                if (changes.mobile && changes.mobile.to && !/^\d{10}$/.test(changes.mobile.to.replace(/\D/g, '').slice(-10))) { alert('Enter a 10-digit mobile number.'); return; }
+                const labels = keys.map(k => this.label(k)).join(', ');
+                if (!confirm('These are low-risk details (' + labels + '). They are updated straight away and HR is informed. Continue?')) return;
+                keys.forEach(k => { w[k] = changes[k].to; });
+                w.log = (w.log || []).concat([{ at: HRM.now(), by: this.me(), type: 'Update', text: 'Auto-approved by rule (low-risk contractor update): ' + keys.join(', '), changes }]);
+                pendingSubmissions.push({ id: uid('CU'), kind: 'update', empId: w.empId, name: w.name, contractor: w.contractor, division: w.division, changes, effective: v('cu-effective'), remarks,
+                    status: 'Auto-approved', requestedBy: currentContractorName, requestedAt: PIPE.iso(), decidedBy: 'Rule: low-risk details', decidedAt: PIPE.iso() });
+                addAudit(currentContractorName + ' updated ' + w.empId + ' (' + labels + ') — auto-approved by rule, HR informed');
+                persistAll(); HRM.renderProfile(); alert('Updated. HR has been informed.');
+            };
+        })();
+
         fetch('/whoami', { cache: 'no-store', credentials: 'same-origin' })
             .then(r => r.ok ? r.json() : Promise.reject(r.status))
             .then(async me => {

@@ -1,0 +1,8 @@
+{
+  "name": "aristo-contract-manpower",
+  "private": true,
+  "description": "Static app; middleware.js uses the Anthropic SDK for the optional AI help",
+  "dependencies": {
+    "@anthropic-ai/sdk": "^1.17.0"
+  }
+}

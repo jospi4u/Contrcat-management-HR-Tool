@@ -6,6 +6,8 @@
 // one-way fingerprint of each password is stored — never the password itself.
 // Every sign-in attempt is recorded, and a login is paused for 15 minutes after 10 wrong tries.
 
+import Anthropic from '@anthropic-ai/sdk';
+
 export const config = { matcher: '/:path*' };
 
 const ITERATIONS = 150000; // must match tools/new-login.ps1
@@ -71,6 +73,110 @@ async function whoami(s) {
 const passwordProblem = p => (typeof p !== 'string' || p.length < 8) ? 'Passwords need at least 8 characters.'
   : (!/[A-Za-z]/.test(p) || !/[0-9]/.test(p)) ? 'Passwords need letters and numbers.' : '';
 
+
+// ---------------------------------------------------------------------
+// AI help (Claude). The key lives only in Vercel's environment variables (ANTHROPIC_API_KEY);
+// the browser never sees it. Each task has a fixed instruction and answer shape, is open only to
+// the roles that need it, and receives the least data possible: long numbers (Aadhaar, bank
+// accounts, phones) are cut to their last 4 digits before anything leaves, and Aadhaar files are
+// never sent. Every answer is a suggestion; a person confirms it in the app, which records who.
+// ---------------------------------------------------------------------
+const AI_MODEL = process.env.AI_MODEL || 'claude-opus-5-5';
+const S = (props, req) => ({ type: 'object', additionalProperties: false, properties: props, required: req || Object.keys(props) });
+const STR = { type: 'string' }, NUM = { type: 'number' };
+const ARR = items => ({ type: 'array', items });
+const LEVEL = { type: 'string', enum: ['high', 'medium', 'low'] };
+const HR = ['hr_admin'], LINE = ['hr_admin', 'gm_production', 'production_manager', 'supervisor'];
+const AI_COMMON = 'You help the HR team of Aristo (India), which employs contract manpower through labour contractors. ' +
+  'Write in plain, short English for busy HR and production staff. Your answer is only a suggestion: a person checks and confirms it, so say clearly when you are unsure. ' +
+  'Never invent facts that are not in the data. Personal numbers are masked; never try to guess them.';
+const AI_TASKS = {
+  // 1. payroll vs invoice vs attendance: the app finds the differences by rule; the AI explains and ranks them
+  payroll_check: { roles: HR, effort: 'medium', max: 6000,
+    system: 'Review the payroll, attendance and invoice check for one month. The "issues" were found by fixed rules in the app; explain each in one sentence, rank them by money at risk and urgency, and suggest the next action. Add anything else in the data that looks wrong (extra days, wrong rate, missing PF / ESI, totals that do not add up). Refer to employees only by Emp ID.',
+    schema: S({ summary: STR, items: ARR(S({ ref: STR, severity: LEVEL, finding: STR, action: STR })) }) },
+  // 2. licence / agreement: read the dates from the uploaded document
+  doc_dates: { roles: HR, effort: 'low', max: 3000, files: true,
+    system: 'Read the attached contractor document (agreement, CLRA licence, Form II or similar) and pull out its key details. Dates must be YYYY-MM-DD; leave a field empty when the document does not show it. Confidence is high only when the date is printed clearly.',
+    schema: S({ docType: STR, number: STR, party: STR, startDate: STR, expiryDate: STR, maxWorkers: STR, confidence: LEVEL, notes: STR }) },
+  // 3. CV against the requisition
+  cv_match: { roles: HR, effort: 'low', max: 3000, files: true,
+    system: 'Compare the attached CV with the requisition. Score 0-100 how well the candidate fits the position, skill level, experience and qualification asked for. List concrete strengths and gaps, and questions for the interview. Do not judge on age, gender, religion, caste, region or other personal traits.',
+    schema: S({ score: NUM, fit: { type: 'string', enum: ['strong', 'possible', 'weak'] }, strengths: ARR(STR), gaps: ARR(STR), questions: ARR(STR), summary: STR }) },
+  // 4. onboarding: are the name, date of birth and Aadhaar last 4 the same on every document?
+  doc_crosscheck: { roles: HR, effort: 'low', max: 3000, files: true,
+    system: 'Check that the candidate\'s name, date of birth and Aadhaar last 4 digits agree across the form, the attached CV / certificates and the text read from the Aadhaar card. Small spelling differences and initials are "minor"; a different date of birth or different last 4 digits is a "mismatch". If a value is missing from a document, say "not shown".',
+    schema: S({ overall: { type: 'string', enum: ['match', 'minor differences', 'mismatch', 'not enough data'] }, checks: ARR(S({ field: STR, values: STR, result: { type: 'string', enum: ['match', 'minor', 'mismatch', 'not shown'] } })), notes: STR }) },
+  // 5. attendance patterns (Emp IDs and numbers only)
+  attendance_alerts: { roles: LINE, effort: 'low', max: 4000,
+    system: 'From the attendance numbers per employee (Emp ID only), pick out the ones that need attention: frequent absence, many late check-ins, absence rising month on month, or several days absent in a row (absconding risk). Explain each in one line and suggest a fair next step (talk to the employee, inform the contractor, check leave records). Do not label anyone; say what the numbers show.',
+    schema: S({ summary: STR, alerts: ARR(S({ empId: STR, risk: LEVEL, pattern: STR, action: STR })) }) },
+  // 6a. interview notes summary for the HR Head
+  interview_summary: { roles: ['hr_admin', 'gm_production'], effort: 'low', max: 2000,
+    system: 'Summarise this candidate\'s hiring record for the HR Head, who gives the final approval: each interview\'s view, the grade and salary proposed, and anything unresolved or contradictory. Be neutral; do not recommend approving or rejecting.',
+    schema: S({ summary: STR, points: ARR(STR), openQuestions: ARR(STR) }) },
+  // 6b. reply draft for a ticket
+  ticket_reply: { roles: ['hr_admin', 'gm_production', 'production_manager', 'supervisor', 'contractor'], effort: 'low', max: 1500,
+    system: 'Draft a short, polite reply to this internal ticket for the person handling it. Use only facts in the ticket; where the handler must add a fact or a date, leave a [square bracket] placeholder.',
+    schema: S({ reply: STR }) },
+  // 7. headcount suggestion on the requisition form
+  headcount: { roles: LINE, effort: 'low', max: 2000,
+    system: 'Suggest how many people to request for this position in this department, from the current headcount, absence, people leaving, open requisitions and the count the requester typed. Keep it practical and explain in two or three short lines.',
+    schema: S({ suggested: NUM, low: NUM, high: NUM, reasoning: STR }) }
+};
+// cut long digit runs (Aadhaar, bank account, phone) to their last 4, and drop fields that hold such numbers
+const maskText = t => String(t).replace(/\d(?:[ ]?\d){8,}/g, m => 'XXXX' + m.replace(/\D/g, '').slice(-4));
+const SECRET_KEY = /aadhaar|aadhar|account|uan|^pan$|esic?no|password/i;
+const maskAll = v => typeof v === 'string' ? maskText(v).slice(0, 20000)
+  : Array.isArray(v) ? v.slice(0, 600).map(maskAll)
+  : v && typeof v === 'object' ? Object.fromEntries(Object.entries(v).slice(0, 80).map(([k, x]) => [k, SECRET_KEY.test(k) && !/last4/i.test(k) ? '[removed]' : maskAll(x)]))
+  : v;
+let anthropic = null;
+
+async function aiRoute(body, s) {
+  if (!process.env.ANTHROPIC_API_KEY) return json({ error: 'ai-off', message: 'AI is not switched on yet. Add ANTHROPIC_API_KEY in Vercel (Settings → Environment Variables) and redeploy.' }, 503);
+  const task = AI_TASKS[String(body.task || '')];
+  if (!task) return json({ error: 'bad request' }, 400);
+  const me = await whoami(s);
+  const role = me && (me.role === 'admin' ? 'hr_admin' : me.role);
+  if (!me || !task.roles.includes(role) || me.access === 'viewer') return json({ error: 'not allowed', message: 'This AI help is not available for your login.' }, 403);
+
+  const content = [];
+  if (task.files) {
+    // documents are fetched here with the person's own sign-in, so the database still decides who may read them
+    for (const id of (Array.isArray(body.docIds) ? body.docIds : []).slice(0, 4)) {
+      const r = await call('cw_doc_get', { p_user: s.user, p_key: s.key, p_id: String(id) });
+      const d = r.ok && r.data && typeof r.data === 'object' ? r.data : null;
+      if (!d || !d.data || d.kind === 'aadhaar' || d.data.length > 7000000) continue;   // an Aadhaar card is never sent
+      if (d.mime === 'application/pdf') content.push({ type: 'document', source: { type: 'base64', media_type: 'application/pdf', data: d.data }, title: String(d.name || 'document').slice(0, 120) });
+      else if (/^image\/(png|jpeg|gif|webp)$/.test(d.mime)) content.push({ type: 'image', source: { type: 'base64', media_type: d.mime, data: d.data } });
+    }
+  }
+  content.push({ type: 'text', text: 'Data (JSON):\n' + JSON.stringify(maskAll(body.input || {})) });
+
+  anthropic = anthropic || new Anthropic();
+  try {
+    const res = await anthropic.beta.messages.create({
+      model: AI_MODEL, max_tokens: task.max,
+      betas: ['server-side-fallback-2026-07-01'], fallbacks: 'default',
+      system: AI_COMMON + '\n\n' + task.system,
+      output_config: { effort: task.effort, format: { type: 'json_schema', schema: task.schema } },
+      messages: [{ role: 'user', content }]
+    });
+    if (res.stop_reason === 'refusal') return json({ error: 'refused', message: 'The AI declined this request. Please check it yourself.' }, 422);
+    if (res.stop_reason === 'max_tokens') return json({ error: 'too-long', message: 'The AI answer was cut short. Try again with less data.' }, 422);
+    const text = res.content.filter(b => b.type === 'text').map(b => b.text).join('');
+    let result; try { result = JSON.parse(text); } catch (e) { return json({ error: 'unreadable', message: 'The AI answer could not be read. Please try again.' }, 502); }
+    return json({ ok: true, result, model: res.model, usage: { in: res.usage.input_tokens, out: res.usage.output_tokens } });
+  } catch (e) {
+    if (e instanceof Anthropic.RateLimitError) return json({ error: 'busy', message: 'The AI is busy. Please try again in a minute.' }, 429);
+    if (e instanceof Anthropic.AuthenticationError) return json({ error: 'ai-key', message: 'The AI key in Vercel is not valid.' }, 503);
+    if (e instanceof Anthropic.BadRequestError) return json({ error: 'ai-request', message: 'The AI could not take this request (' + String(e.message || '').slice(0, 160) + ').' }, 400);
+    if (e instanceof Anthropic.APIError) return json({ error: 'ai', message: 'The AI service had a problem (' + (e.status || '') + '). Please try again.' }, 502);
+    return json({ error: 'ai', message: 'The AI could not be reached. Please try again.' }, 502);
+  }
+}
+
 async function api(req, url, s) {
   const body = req.method === 'POST' ? await req.json().catch(() => null) : null;
   if (req.method === 'POST' && !body) return json({ error: 'bad request' }, 400);
@@ -92,6 +198,9 @@ async function api(req, url, s) {
     }));
   }
   if (url.pathname === '/api/doc' && req.method === 'GET') return rpc('cw_doc_get', Object.assign({}, who, { p_id: String(url.searchParams.get('id') || '') }));
+  // AI help: GET says whether it is switched on; POST runs one task (see aiRoute)
+  if (url.pathname === '/api/ai' && req.method === 'GET') return json({ on: !!process.env.ANTHROPIC_API_KEY });
+  if (url.pathname === '/api/ai' && req.method === 'POST') return aiRoute(body, s);
   if (url.pathname === '/api/event' && req.method === 'POST') {
     return rpc('cw_event', Object.assign({}, who, { p_kind: String(body.kind || ''), p_meta: body.meta && typeof body.meta === 'object' ? body.meta : {} }));
   }
