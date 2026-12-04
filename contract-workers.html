@@ -716,6 +716,7 @@
                     <option>Aristo Quality and Service</option>
                     <option>Aristo Cabinetry Site Installation</option>
                     <option>Admin Department</option>
+                    <option>Store Department</option>
                 </select>
             </div>
 
@@ -853,6 +854,7 @@
                             <option>Aristo Quality and Service</option>
                             <option>Aristo Cabinetry Site Installation</option>
                             <option>Admin Department</option>
+                            <option>Store Department</option>
                         </select>
                     </div>
                     <div class="form-group">
@@ -985,6 +987,13 @@
                         </select>
                     </div>
                     <div class="form-group">
+                        <label>Shift Type <span style="color:var(--aw-danger,#e5484d)">*</span></label>
+                        <select id="rq-shift-type" onchange="reqShiftToggle()">
+                            <option value="Single">Single Shift</option>
+                            <option value="Rotational">Rotational Shift</option>
+                        </select>
+                    </div>
+                    <div class="form-group" id="rq-shift-single">
                         <label>Shift</label>
                         <select id="rq-shift">
                             <option>General Shift (8:30 AM - 5:00 PM)</option>
@@ -993,6 +1002,16 @@
                             <option>Warehouse Shift (9:30 AM - 6:00 PM)</option>
                             <option>Night Shift (10:00 PM - 6:30 AM)</option>
                         </select>
+                    </div>
+                    <div class="form-group full-width" id="rq-shift-rot" style="display:none;">
+                        <label>Shifts in rotation (tick two or more)</label>
+                        <div style="display:flex; flex-wrap:wrap; gap:10px; font-size:12px; font-weight:normal; margin-top:4px;">
+                            <label style="font-weight:normal;"><input type="checkbox" class="rq-shift-cb" value="General Shift (8:30 AM - 5:00 PM)"> General (8:30 AM - 5:00 PM)</label>
+                            <label style="font-weight:normal;"><input type="checkbox" class="rq-shift-cb" value="First Shift (6:00 AM - 2:30 PM)"> First (6:00 AM - 2:30 PM)</label>
+                            <label style="font-weight:normal;"><input type="checkbox" class="rq-shift-cb" value="Second Shift (2:00 PM - 10:30 PM)"> Second (2:00 PM - 10:30 PM)</label>
+                            <label style="font-weight:normal;"><input type="checkbox" class="rq-shift-cb" value="Warehouse Shift (9:30 AM - 6:00 PM)"> Warehouse (9:30 AM - 6:00 PM)</label>
+                            <label style="font-weight:normal;"><input type="checkbox" class="rq-shift-cb" value="Night Shift (10:00 PM - 6:30 AM)"> Night (10:00 PM - 6:30 AM)</label>
+                        </div>
                     </div>
                     <div class="form-group"><label>Required Joining Date</label><input type="date" id="rq-date"></div>
                     <div class="form-group">
@@ -1718,7 +1737,7 @@
             gm_production: 'requisition-tracker'
         };
 
-        const DIVISIONS = ['Aristo Vertical Production', 'Aristo Cabinetry Production', 'Art of Lacquering', 'Aristo Quality and Service', 'Aristo Cabinetry Site Installation', 'Admin Department'];
+        const DIVISIONS = ['Aristo Vertical Production', 'Aristo Cabinetry Production', 'Art of Lacquering', 'Aristo Quality and Service', 'Aristo Cabinetry Site Installation', 'Admin Department', 'Store Department'];
         const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
         // Payroll period chosen in the Payroll tab (defaults to the current month); saved with the data
         let CURRENT_PERIOD = MONTHS[new Date().getMonth()] + ' ' + new Date().getFullYear();
@@ -2375,6 +2394,8 @@
                 alert('Please select the experience required.');
                 return;
             }
+            const shiftPick = reqShiftValue();
+            if (!shiftPick) { alert('Rotational shift: please tick two or more shifts.'); return; }
             REQX.applyPpe();
             const ppeKit = Array.from(document.querySelectorAll('.rq-ppe:checked')).map(cb => cb.value);
 
@@ -2411,7 +2432,9 @@
                 skill: grade,
                 gradeBudget: gradeSalaryBudget[grade] || 0,
                 exp: document.getElementById('rq-exp').value.trim(),
-                shift: document.getElementById('rq-shift').value,
+                shiftType: shiftPick.type,
+                shift: shiftPick.shift,
+                shifts: shiftPick.list,
                 requiredDate: document.getElementById('rq-date').value,
                 education: document.getElementById('rq-education').value,
                 drivingLicense: document.getElementById('rq-driving-license').value,
@@ -2444,6 +2467,7 @@
             document.getElementById('requisition-form-el').reset();
             document.getElementById('rq-division').value = currentDivision;
             toggleTypeFields();
+            reqShiftToggle();
             updateReqBudgetDisplay();
             REQX.onPosition();
             renderRequisitions();
@@ -2513,7 +2537,7 @@
             document.getElementById('hrr-details').innerHTML =
                 '<b>Raised by:</b> ' + r.raisedBy + ' &nbsp; <b>Date:</b> ' + r.date + ' &nbsp; <b>Type:</b> ' + r.type + '<br>' +
                 '<b>No. Required:</b> ' + r.count + ' &nbsp; <b>Grade:</b> ' + r.skill + ' (Budget ₹' + Number(r.gradeBudget || 0).toLocaleString() + '/month) &nbsp; <b>Experience:</b> ' + (r.exp || '-') + '<br>' +
-                '<b>Shift:</b> ' + r.shift + ' &nbsp; <b>Required By:</b> ' + (r.requiredDate || '-') + '<br>' +
+                '<b>Shift:</b> ' + escH((r.shiftType ? r.shiftType + ' — ' : '') + (r.shift || '-')) + ' &nbsp; <b>Required By:</b> ' + (r.requiredDate || '-') + '<br>' +
                 '<b>Preferred Education:</b> ' + r.education + ' &nbsp; <b>Driving License Required:</b> ' + r.drivingLicense + '<br>' +
                 '<b>Specific Training/Skill:</b> ' + (r.trainingSkill || '-') + '<br>' +
                 '<b>Required PPE Kit:</b> ' + ((r.ppeKit && r.ppeKit.length) ? r.ppeKit.join(', ') : '-') + '<br>' +
@@ -3996,7 +4020,7 @@
                 return '<div class="cw-detail-grid">' + f('Requisition', r.id) + f('Raised on', r.date) + f('Raised by', r.raisedBy) + f('Division', r.division) +
                     f('Type', r.type === 'New' ? 'New manpower' : r.type) + f('Position / department', r.department ? r.department + ' · ' + r.position : r.position) + f('Number required', r.count) + f('Skill grade', r.skill) +
                     (SALX.can() ? f('Grade budget', money(r.gradeBudget)) + f('Total monthly budget', r.gradeBudget && r.count ? money(r.gradeBudget * r.count) : '') : '') +
-                    f('Experience', r.exp) + f('Shift', r.shift) + f('Required by', r.requiredDate) + f('Preferred education', r.education) +
+                    f('Experience', r.exp) + f('Shift', (r.shiftType ? r.shiftType + ' — ' : '') + (r.shift || '')) + f('Required by', r.requiredDate) + f('Preferred education', r.education) +
                     f('Driving licence', r.drivingLicense) + f('Training / skill needed', r.trainingSkill) + f('PPE kit', (r.ppeKit || []).join(', ')) +
                     f('Status', r.status) + f('Next step', this.nextStage(r)) +
                     (r.assignedContractors && r.assignedContractors.length ? f('Assigned to', r.assignedContractors.join(', ')) + f('Recruitment deadline', r.deadline) : '') +
@@ -5065,6 +5089,7 @@
                     '<div class="form-group"><label>Joining status</label><select id="pp-join"><option value="Joined">Joined</option><option value="Not Joined">Did not join</option></select></div><div class="form-group"><label>Actual joining date</label><input type="date" id="pp-date" value="' + this.day() + '"></div>' +
                     '<div class="form-group" style="flex:1;min-width:220px"><label>Joining information (shift reported, documents handed over…)</label><input type="text" id="pp-rem"></div></div><div class="cw-decision">' + btn('Confirm joining status', 'PIPE.act(' + q + ',\'join\')') + '</div>';
                 if (r === 'hr_admin' && s === ST.JOINED) act = '<div class="access-note">Joined on <b>' + escH(this.nice((c.joining || {}).date)) + '</b>. Verify the employee details and activate in <a href="#onboarding" onclick="PIPE.go(\'onboarding\');return false;">Onboarding &amp; Induction</a>.</div>';
+                if (typeof WF2 !== 'undefined') { const a2 = WF2.act(c, req, act); if (a2 !== null) act = a2; }   // workflow 2026: shortlist / F2F, 24-hour supervisor date, joining date, onboarding checklist, reported for duty
                 const timeline = this.timeline(c);
                 const panel = document.getElementById('candidate-detail');
                 panel.innerHTML = '<div class="section-header" style="margin-top:0">' + escH(c.name) + ' — ' + escH(req.position ? req.position + ', ' + req.division : c.requisitionId) + ' &nbsp;' + statusBadge(c.status) + ' ' + this.ageBadge(c) + '</div>' +
@@ -5100,6 +5125,7 @@
                 const need = msg => { if (!rem) { alert(msg); return false; } return true; };
                 let delay;
                 const withDelay = () => { delay = this.delayOk(c); return delay !== null; };
+                if (typeof WF2 !== 'undefined' && WF2.handles(c, what)) return WF2.run(c, what);
                 switch (what) {
                     case 'schedule': if (!withDelay()) return; return this.move(c, ST.HRSCH, 'HR interview scheduled for ' + this.nice(this.val('pp-date')) + ' ' + this.val('pp-time'), { hrInterview: { scheduled: this.val('pp-date'), time: this.val('pp-time'), by: me, at, delay } }, rem);
                     case 'reschedule': c.hrInterview = Object.assign({}, c.hrInterview, { scheduled: this.val('pp-date') }); return this.move(c, ST.HRSCH, 'HR interview moved to ' + this.nice(this.val('pp-date')), {}, rem);
@@ -5382,7 +5408,7 @@
                     candidates.filter(c => cw_normJs(c.contractor) === cw_normJs(currentContractorName)).forEach(c => {
                         if (c.status === ST.HRSCH && !c.contractorAck) add('amber', 'HR interview for ' + c.name + ' on ' + SOC.nice((c.hrInterview || {}).scheduled) + ' — confirm attendance', cand(c));
                         if (c.status === ST.RET) add('amber', c.name + ' returned by HR: ' + (c.hrRemarks || ''), cand(c));
-                        if (c.status === ST.APPR) add('amber', c.name + ' approved (' + (c.workerEmpId || '') + ') — confirm joining', cand(c));
+                        if (c.status === ST.APPR && c.workerEmpId) add('amber', c.name + ' approved (' + (c.workerEmpId || '') + ') — confirm joining', cand(c));
                         if (/^Rejected/.test(c.status) && PIPE.cdays(c.stageAt) <= 7) add('info', c.name + ': ' + c.status, cand(c));
                     });
                 }
@@ -5401,7 +5427,7 @@
                 }
                 if (r === 'supervisor' || r === 'production_manager') candidates.filter(c => c.division === currentDivision).forEach(c => {
                     const late = PIPE.wdays(PIPE.stageSince(c)) > 2 ? 'red' : 'amber';
-                    if (c.status === ST.SUP) add(late, 'Interview ' + c.name + ' (' + (c.position || '') + ')' + (c.supInterview && c.supInterview.scheduled ? ' — set for ' + SOC.nice(c.supInterview.scheduled) : ''), cand(c));
+                    if (c.status === ST.SUP && !WF2.sup24(c)) add(late, 'Interview ' + c.name + ' (' + (c.position || '') + ')' + (c.supInterview && c.supInterview.scheduled ? ' — set for ' + SOC.nice(c.supInterview.scheduled) : ''), cand(c));
                     if (c.status === ST.PM && r === 'production_manager') add(late, 'Approve ' + c.name + ' — grade ' + (c.recommendedGrade || '-'), cand(c));
                     if ((c.status === ST.JOINED || c.status === ST.ONB) && PIPE.cdays((c.joining || {}).date) <= 7) add('info', c.name + ' (' + (c.workerEmpId || '') + ') joined on ' + SOC.nice((c.joining || {}).date), cand(c));
                 });
@@ -5843,7 +5869,7 @@
         function isWorking(s) { return ['Active', 'Notice Period', 'Rejoined', 'Transferred'].includes(s || 'Active'); }
         function isSeparated(s) { return ['Resigned', 'Relieved', 'Terminated', 'Absconded', 'Left', 'Contract Completed'].includes(s || ''); }
         var HRM = {
-            STATUSES: ['Active', 'Notice Period', 'Resigned', 'Relieved', 'Terminated', 'Absconded', 'Contract Completed', 'On Hold', 'Transferred', 'Rejoined'],
+            STATUSES: ['Active', 'Notice Period', 'Resigned', 'Relieved', 'Terminated', 'Absconded', 'Left', 'Contract Completed', 'On Hold', 'Transferred', 'Rejoined'],
             DOC_KINDS: [['aadhaar', 'Aadhaar'], ['pan', 'PAN'], ['photo', 'Photograph'], ['education', 'Education certificate'], ['bank', 'Bank passbook / cheque'], ['address', 'Address proof'], ['experience', 'Experience letter'], ['relieving', 'Relieving letter'], ['other', 'Other']],
             REQUIRED_DOCS: ['aadhaar', 'pan', 'photo', 'bank'],
             f: { q: '', status: '', contractor: '', department: '', division: '', location: '' }, open: null, tab: 'overview', editing: '', photos: {},
@@ -7432,6 +7458,371 @@
         };
         const addAuditForUsage = addAudit;
         addAudit = function (text) { addAuditForUsage(text); try { USAGE.check(text); } catch (e) {} };
+
+        /* =====================================================================
+           WORKFLOW 2026 — Contractor Labour Management: required workflow and configuration changes
+           Requisition: shift type (single shift = one shift, rotational = several); the contractor accepts an assigned
+           requisition before submitting candidates (7-day clock and red flag as before).
+           Candidate: HR marks Document Verified / Shortlisted, schedules the F2F interview and forwards to the Production
+           Supervisor; the Supervisor confirms the interview date within 24 hours (reminders to HR and the contractor after);
+           result Selected (straight to the HR Officer) / Rejected / Hold; the HR Officer re-verifies and finalises designation
+           and salary; the HR Head approves; the contractor submits the proposed joining date; on that date HR completes the
+           onboarding & induction checklist, which generates the Employee ID and adds the employee to the master; the
+           Supervisor confirms "Reported for duty" (HR, Production Manager and contractor are notified).
+           Contractors request updates to their own employees; HR approves. Candidates already past a step keep the old flow.
+           ===================================================================== */
+        function reqShiftToggle() {
+            const t = document.getElementById('rq-shift-type'); if (!t) return;
+            const rot = t.value === 'Rotational';
+            document.getElementById('rq-shift-single').style.display = rot ? 'none' : '';
+            document.getElementById('rq-shift-rot').style.display = rot ? '' : 'none';
+        }
+        function reqShiftValue() {
+            const t = document.getElementById('rq-shift-type'), type = t ? t.value : 'Single';
+            if (type !== 'Rotational') { const s = document.getElementById('rq-shift').value; return { type: 'Single', shift: s, list: [s] }; }
+            const list = Array.from(document.querySelectorAll('.rq-shift-cb:checked')).map(cb => cb.value);
+            if (list.length < 2) return null;
+            return { type: 'Rotational', shift: list.join(' / '), list };
+        }
+        ST.HOLD = 'On Hold by Supervisor'; NEW_FLOW.add(ST.HOLD);
+        var reqAccepts = [];
+        SYNC.collections.reqAccepts = { get: () => reqAccepts, set: v => { reqAccepts = v; }, key: x => x.id };
+
+        var WF2 = {
+            CHECKS: [['originals', 'Original documents verified'], ['documentation', 'Documentation completed (forms signed, copies filed)'], ['details', 'Personal and educational details verified'],
+                ['formalities', 'Joining formalities completed (PF / ESI forms, bank details, photograph)'], ['induction', 'Induction training completed'], ['safety', 'Safety induction completed'],
+                ['all', 'All the above items confirmed']],
+            UPD_FIELDS: [['designation', 'Designation'], ['department', 'Department'], ['shift', 'Shift'], ['mobile', 'Mobile'], ['emergency', 'Emergency contact'], ['presAddr', 'Present address'],
+                ['permAddr', 'Permanent address'], ['bankName', 'Bank'], ['bankAccount', 'Bank account'], ['ifsc', 'IFSC'], ['uan', 'UAN'], ['esi', 'ESIC no.'], ['pan', 'PAN']],
+            me() { return PIPE.meName(); },
+            viewer() { return !!(signedInUser && signedInUser.access === 'viewer'); },
+            hoursSince(t) { return t ? Math.max(0, (Date.now() - new Date(t).getTime()) / 36e5) : 0; },
+            isNew(c) { return !c.workerEmpId; },   // the Employee ID is now created at onboarding, not at HR Head approval
+            supConfirmed(c) { const s = c.supInterview || {}; return !!(s.confirmedAt || s.scheduled); },
+            supAcked(c) { const a = c.contractorSupAck; return !!(a && a.for === (c.supInterview || {}).scheduled); },
+            // the Supervisor has 24 hours from HR's forward to confirm the interview date
+            sup24(c) { if (c.status !== ST.SUP || this.supConfirmed(c)) return null; const h = this.hoursSince(c.stageAt); return { h, left: Math.max(1, Math.ceil(24 - h)), late: h > 24 }; },
+            timerBadge(c) { const t = this.sup24(c); if (!t) return ''; return t.late ? '<span class="badge badge-danger">24-hour limit passed ' + Math.floor(t.h - 24) + 'h ago</span>' : '<span class="badge badge-pending">' + t.left + 'h left to confirm the date</span>'; },
+            when(t) { return t ? new Date(t).toLocaleString('en-IN', { day: '2-digit', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' }) : ''; },
+
+            /* ---------- contractor accepts the requisition ---------- */
+            reqKey(rid, con) { return rid + '__' + cw_normJs(con).replace(/[^a-z0-9]+/g, '-'); },
+            accepted(rid, con) { return reqAccepts.find(a => a.id === this.reqKey(rid, con)); },
+            accept(rid) {
+                if (currentRole !== 'contractor' || this.viewer()) return;
+                const r = requisitions.find(x => x.id === rid); if (!r || this.accepted(rid, currentContractorName)) return;
+                reqAccepts.push({ id: this.reqKey(rid, currentContractorName), requisitionId: rid, contractor: currentContractorName, division: r.division, acceptedAt: PIPE.iso(), by: this.me() });
+                addAudit(currentContractorName + ' accepted requisition ' + rid + ' (' + r.position + ' ×' + r.count + ')');
+                persistAll(); PIPE.refresh(); try { renderRequisitions(); } catch (e) { }
+            },
+            acceptAsk(rid) {
+                const r = requisitions.find(x => x.id === rid); if (!r) return;
+                if (this.accepted(rid, currentContractorName)) { PIPE.go('requisition-tracker'); return; }
+                if (confirm('Accept requisition ' + rid + ' — ' + r.position + ' ×' + r.count + ' (' + r.division + ')?\nSubmit candidates (CV, educational certificates and Aadhaar are mandatory) within 7 days of assignment.')) this.accept(rid);
+            },
+
+            /* ---------- the action panel on a candidate (null = keep the existing panel) ---------- */
+            act(c, req, cur) {
+                const r = currentRole, s = c.status, q = "'" + c.id + "'", P = PIPE;
+                const own = r === 'contractor' && cw_normJs(c.contractor) === cw_normJs(currentContractorName);
+                const line = (r === 'supervisor' || r === 'production_manager') && c.division === currentDivision;
+                const btn = (label, what, cls) => '<button type="button"' + (cls ? ' class="' + cls + '"' : '') + ' onclick="PIPE.act(' + q + ',\'' + what + '\')">' + label + '</button>';
+                const chk = (id, label, on) => '<label style="display:block;font-weight:normal;text-transform:none;letter-spacing:0;margin:3px 0"><input type="checkbox" id="' + id + '" style="width:auto"' + (on ? ' checked' : '') + '> ' + label + '</label>';
+                const flags = '<div style="font-size:12px;margin:4px 0">' + [['Document verified', c.docVerified], ['Shortlisted by HR', c.hrShortlisted]].map(([l, o]) => o ? '<span class="badge badge-active">' + l + '</span> <span style="color:var(--aw-muted)">' + escH(o.by) + ' · ' + escH(this.when(o.at)) + '</span>' : '<span class="badge badge-neutral">' + l + ': not yet</span>').join(' &nbsp; ') + '</div>';
+
+                if (r === 'hr_admin' && s === ST.SUB) return '<div class="section-header">HR screening</div><p style="font-size:12px;color:var(--aw-muted)">Check the CV, educational certificates, Aadhaar and other documents. Mark them verified, shortlist, and schedule the face-to-face (F2F) interview. The contractor is notified and lines up the candidate.</p>' + flags +
+                    '<div class="cw-decision">' + (c.docVerified ? '' : btn('Document verified', 'doc-verify', 'cw-btn-ghost')) + (c.hrShortlisted ? '' : btn('Shortlisted by HR', 'shortlist', 'cw-btn-ghost')) + '</div>' +
+                    '<div class="cw-decision"><div class="form-group"><label>F2F interview date</label><input type="date" id="pp-date" value="' + P.day() + '" min="' + P.day() + '"></div><div class="form-group"><label>Time</label><input type="time" id="pp-time" value="10:00"></div>' +
+                    '<div class="form-group" style="flex:1;min-width:220px"><label>Remarks (needed to return or reject)</label><input type="text" id="pp-rem"></div>' + P.delayField(c) + '</div><div class="cw-decision">' +
+                    btn('Schedule F2F interview', 'schedule') + btn('Send back to contractor', 'return', 'cw-btn-ghost') + btn('Rejected', 'hr-reject', 'cw-btn-danger') + '</div>';
+
+                if (r === 'hr_admin' && s === ST.HRSCH) return '<div class="section-header">F2F interview — result</div>' + flags + '<p style="font-size:12px;color:var(--aw-muted)">Interview on <b>' + escH(P.nice((c.hrInterview || {}).scheduled)) + ((c.hrInterview || {}).time ? ' at ' + escH(c.hrInterview.time) : '') + '</b>' + (c.contractorAck ? ' · the contractor confirmed the candidate will attend' : ' · the contractor has not confirmed yet') + '.</p>' +
+                    '<div class="cw-decision"><div class="form-group" style="flex:1;min-width:260px"><label>Interview comments and observations *</label><textarea id="pp-rem" rows="2"></textarea></div>' + P.delayField(c) +
+                    '<div class="form-group"><label>Change date</label><input type="date" id="pp-date" value="' + escH((c.hrInterview || {}).scheduled || P.day()) + '"></div></div>' + (c.docVerified ? '' : chk('pp-docv', 'Documents verified (CV, educational certificates, Aadhaar)')) +
+                    '<div class="cw-decision">' + btn('Shortlisted — forward to Production Supervisor', 'hr-select') + btn('Rejected', 'hr-reject', 'cw-btn-danger') + btn('Reschedule', 'reschedule', 'cw-btn-ghost') + '</div>';
+
+                if (line && (s === ST.SUP || s === ST.HOLD)) {
+                    const si = c.supInterview || {}, conf = this.supConfirmed(c);
+                    return '<div class="section-header">Production Supervisor — interview</div><p style="font-size:12px;color:var(--aw-muted)">HR has shortlisted this candidate. Review the profile and confirm the interview date <b>within 24 hours</b>. HR and the contractor are notified, and the contractor lines up the candidate.</p>' + this.timerBadge(c) +
+                        (s === ST.HOLD ? '<div class="access-note">On hold / further discussion: ' + escH(si.comments || '') + '</div>' : '') +
+                        '<div class="cw-decision"><div class="form-group"><label>Interview date</label><input type="date" id="pp-sdate" value="' + escH(si.scheduled || P.day()) + '" min="' + P.day() + '"></div><div class="form-group"><label>Time</label><input type="time" id="pp-stime" value="' + escH(si.time || '10:00') + '"></div>' +
+                        btn(conf ? 'Change interview date' : 'Confirm interview date', 'sup-confirm', conf ? 'cw-btn-ghost' : '') + '</div>' +
+                        (conf ? '<p style="font-size:12px">Interview confirmed for <b>' + escH(P.nice(si.scheduled)) + (si.time ? ' at ' + escH(si.time) : '') + '</b>' + (this.supAcked(c) ? ' · the contractor has lined up the candidate' : ' · waiting for the contractor to line up the candidate') + '.</p>' +
+                            '<div class="section-header">Interview result</div><div class="cw-decision"><div class="form-group"><label>Skill grade</label>' + P.gradeSel('pp-grade', c.recommendedGrade || c.skill || req.skill) + '</div><div class="form-group" style="flex:1;min-width:260px"><label>Interview comments and observations *</label><textarea id="pp-rem" rows="2"></textarea></div>' + P.delayField(c) + '</div>' +
+                            chk('pp-docs', 'I have seen the candidate\'s documents') +
+                            '<div class="cw-decision">' + btn('Selected — send to HR Officer', 'sup-select') + (s === ST.HOLD ? '' : btn('Hold / further discussion', 'sup-hold', 'cw-btn-ghost')) + btn('Rejected', 'sup-reject', 'cw-btn-danger') + '</div>'
+                            : '<p style="font-size:12px;color:var(--aw-muted)">Confirm the date first; record the result after the interview.</p>');
+                }
+                if (own && s === ST.SUP) { const si = c.supInterview || {};
+                    return this.supConfirmed(c) ? '<div class="access-note">Production Supervisor interview on <b>' + escH(P.nice(si.scheduled)) + (si.time ? ' at ' + escH(si.time) : '') + '</b>. Please line up the candidate.</div>' + (this.supAcked(c) ? '<p style="font-size:12px">You confirmed the candidate will attend.</p>' : '<div class="cw-decision">' + btn('Candidate lined up — will attend', 'sup-ack') + '</div>')
+                        : '<div class="access-note">Shortlisted by HR and sent to the Production Supervisor, who confirms the interview date within 24 hours. ' + this.timerBadge(c) + '</div>'; }
+                if ((r === 'hr_admin' || own) && s === ST.HOLD) return '<div class="access-note">With the Production Supervisor — <b>on hold / further discussion</b>: ' + escH((c.supInterview || {}).comments || '') + '</div>';
+                if (r === 'hr_admin' && s === ST.SUP) return '<div class="access-note">With the Production Supervisor' + (this.supConfirmed(c) ? ' — interview on <b>' + escH(P.nice(c.supInterview.scheduled)) + (c.supInterview.time ? ' at ' + escH(c.supInterview.time) : '') + '</b>' + (this.supAcked(c) ? ' (contractor has lined up the candidate)' : '') : '') + '. ' + this.timerBadge(c) + '</div>';
+
+                if (r === 'hr_admin' && (s === ST.HRV || s === ST.CLAR)) {
+                    const fin = c.hrFinal || {}, grade = fin.grade || c.recommendedGrade || c.skill || req.skill || P.grades()[0], std = P.struct(grade);
+                    const basic = fin.basicDa || std.basicDa, hra = fin.hra != null ? +fin.hra : std.hra;
+                    return '<div class="section-header">HR Officer — re-verify and finalise</div>' + (s === ST.CLAR ? '<div class="access-note">HR Head asked for clarification: <b>' + escH((c.headDecision || {}).remarks || '') + '</b></div>' : '') +
+                        (c.supInterview && c.supInterview.result ? '<p style="font-size:12px">Supervisor: <b>' + escH(c.supInterview.result) + '</b>' + (c.supInterview.grade ? ', grade ' + escH(c.supInterview.grade) : '') + '</p>' : '') +
+                        ['All interview feedback verified', 'Documents re-verified (CV, educational certificates, Aadhaar)', 'Recommended skill grade checked (' + escH(c.recommendedGrade || '-') + ')', 'Suitable for the approved requisition ' + escH(c.requisitionId)].map(t => '<label style="display:block;font-weight:normal;text-transform:none;letter-spacing:0"><input type="checkbox" class="pp-chk" style="width:auto"> ' + t + '</label>').join('') +
+                        '<div class="cw-decision"><div class="form-group" style="flex:1;min-width:200px"><label>Designation *</label><input type="text" id="pp-desig" value="' + escH(fin.designation || req.position || c.position || '') + '"></div><div class="form-group"><label>Skill grade</label>' + P.gradeSel('pp-grade', grade).replace('<select ', '<select onchange="PIPE.fillSalary()" ') + '</div></div>' +
+                        '<div class="cw-decision"><div class="form-group"><label>Basic + DA (₹/month)</label><input type="number" id="pp-basic" value="' + basic + '" oninput="PIPE.grossCalc()"></div><div class="form-group"><label>HRA (₹/month)</label><input type="number" id="pp-hra" value="' + hra + '" oninput="PIPE.grossCalc()"></div><div class="form-group"><label>Fixed gross</label><input type="text" id="pp-gross" readonly value="' + (basic + hra) + '"></div></div>' +
+                        '<div id="pp-std" style="font-size:12px;color:var(--aw-muted)">Standard for ' + escH(grade) + ': Basic + DA ₹' + std.basicDa.toLocaleString('en-IN') + ' · HRA ₹' + std.hra.toLocaleString('en-IN') + ' · gross ₹' + std.gross.toLocaleString('en-IN') + '</div>' +
+                        '<div class="cw-decision"><div class="form-group" style="flex:1;min-width:240px"><label>Justification if the salary differs from the grade standard</label><input type="text" id="pp-just" value="' + escH(fin.justification || '') + '"></div><div class="form-group" style="flex:1;min-width:220px"><label>Notes for the HR Head</label><input type="text" id="pp-rem"></div>' + P.delayField(c) + '</div>' +
+                        '<div class="cw-decision">' + btn('Submit to HR Head', 'hrv-forward') + btn('Rejected', 'hr-reject', 'cw-btn-danger') + '</div>';
+                }
+                if (r === 'hr_admin' && s === ST.HEAD && P.isHead() && c.hrFinal) {   // HR Head sees the HR Officer's finalised designation and salary
+                    const fin = c.hrFinal, b = +fin.basicDa || 0, h2 = +fin.hra || 0;
+                    let h = cur.replace(/id="pp-basic" value="[^"]*"/, 'id="pp-basic" value="' + b + '"').replace(/id="pp-hra" value="[^"]*"/, 'id="pp-hra" value="' + h2 + '"')
+                        .replace(/id="pp-gross" readonly value="[^"]*"/, 'id="pp-gross" readonly value="' + (b + h2) + '"').replace('id="pp-just">', 'id="pp-just" value="' + escH(fin.justification || '') + '">');
+                    if (fin.grade) h = h.replace(/(<select onchange="PIPE\.fillSalary\(\)" id="pp-grade">)([\s\S]*?)(<\/select>)/, (m, a, opts, z) => a + opts.replace(/ selected/g, '').replace('<option>' + escH(fin.grade) + '</option>', '<option selected>' + escH(fin.grade) + '</option>') + z);
+                    h = h.replace('<div class="cw-decision"><div class="form-group" style="flex:1;min-width:260px"><label>Justification', '<div class="cw-decision"><div class="form-group" style="flex:1;min-width:200px"><label>Designation</label><input type="text" id="pp-desig" value="' + escH(fin.designation || '') + '"></div></div><div class="cw-decision"><div class="form-group" style="flex:1;min-width:260px"><label>Justification');
+                    return '<div class="access-note">HR Officer finalised: <b>' + escH(fin.designation || '-') + '</b>, grade <b>' + escH(fin.grade || '-') + '</b>, Basic + DA ₹' + b.toLocaleString('en-IN') + ' + HRA ₹' + h2.toLocaleString('en-IN') + ' = ₹' + (b + h2).toLocaleString('en-IN') + (fin.by ? ' · ' + escH(fin.by) : '') + '. Approve, reject or send back for correction.</div>' + h;
+                }
+
+                if (s === ST.APPR && this.isNew(c) && (own || r === 'hr_admin')) {
+                    const hd = c.headDecision || {}, pj = c.proposedJoin;
+                    let h = '<div class="section-header">Joining</div><p style="font-size:12px;color:var(--aw-muted)">Approved by the HR Head' + (hd.at ? ' on ' + escH(P.nice(hd.at)) : '') + (hd.designation ? ' as <b>' + escH(hd.designation) + '</b>' : '') + '. The contractor submits the proposed joining date; on that date the HR Officer completes the onboarding checklist, which generates the Employee ID.</p>' +
+                        (pj ? '<div class="access-note">Proposed joining date: <b>' + escH(P.nice(pj.date)) + '</b> (by ' + escH(pj.by) + ', ' + escH(this.when(pj.at)) + ')' + (pj.remarks ? ' — ' + escH(pj.remarks) : '') + '</div>' : '<div class="access-note">Waiting for the contractor\'s proposed joining date.</div>');
+                    if (own || (r === 'hr_admin' && !pj)) h += '<div class="cw-decision"><div class="form-group"><label>Proposed joining date</label><input type="date" id="pp-pjd" min="' + P.day() + '" value="' + escH(pj ? pj.date : '') + '"></div><div class="form-group" style="flex:1;min-width:220px"><label>Remarks</label><input type="text" id="pp-pjr"></div>' + btn(pj ? 'Change joining date' : 'Submit joining date', 'propose-join', pj ? 'cw-btn-ghost' : '') + '</div>';
+                    if (r === 'hr_admin') { const ck = c.onbChecks || {};
+                        h += '<div class="section-header">Onboarding &amp; induction checklist (HR Officer, on the joining date)</div>' + this.CHECKS.map(([k, l]) => chk('ob-' + k, l, ck[k])).join('') +
+                            '<div class="cw-decision"><div class="form-group"><label>Actual joining date</label><input type="date" id="pp-date" value="' + escH(pj && pj.date <= P.day() ? pj.date : P.day()) + '" max="' + P.day() + '"></div><div class="form-group" style="flex:1;min-width:220px"><label>Remarks (needed if the candidate did not join)</label><input type="text" id="pp-rem"></div></div>' +
+                            chk('ob-final', '<b>Final confirmation</b>: generate the Employee ID and add this employee to the master (' + escH([c.division || req.division, c.contractor].filter(Boolean).join(' · ')) + ')') +
+                            '<div class="cw-decision">' + btn('Complete onboarding — generate Employee ID', 'onboard') + btn('Save checklist', 'onb-save', 'cw-btn-ghost') + btn('Did not join', 'no-join', 'cw-btn-danger') + '</div>'; }
+                    return h;
+                }
+                if (s === ST.ONB && c.flow2) {
+                    const rd = c.reportedDuty;
+                    return '<div class="access-note">Onboarded on ' + escH(P.nice((c.joining || {}).date)) + ' — Employee ID <b>' + escH(c.workerEmpId || '') + '</b>. ' + (rd ? 'Reported for duty — confirmed by ' + escH(rd.by) + ' on ' + escH(this.when(rd.at)) + '.' : 'Waiting for the Supervisor to confirm the employee reported for duty.') + '</div>' +
+                        (line && !rd ? '<div class="cw-decision">' + btn('Reported for Duty – Confirm', 'duty') + '</div>' : '');
+                }
+                return null;
+            },
+
+            handles(c, what) { return what === 'head-approve' ? this.isNew(c) : ['doc-verify', 'shortlist', 'hr-select', 'sup-confirm', 'sup-ack', 'sup-select', 'sup-hold', 'hrv-forward', 'propose-join', 'onboard', 'onb-save', 'no-join', 'duty'].includes(what); },
+            run(c, what) {
+                const P = PIPE, me = this.me(), at = P.iso(), rem = P.val('pp-rem'), id = c.id, r = currentRole;
+                if (this.viewer()) return;
+                const note = (text, extra) => { Object.assign(c, extra || {}); P.hist(c, text); addAudit(me + ': ' + text + ' — ' + c.name + ' (' + c.id + ')'); persistAll(); P.detail(id); P.refresh(); };
+                let delay; const withDelay = () => { delay = P.delayOk(c); return delay !== null; };
+                const salaryOk = (grade, basicDa, hra, just) => { const std = P.struct(grade); if (!(basicDa > 0)) { alert('Enter the Basic + DA.'); return false; } if ((basicDa !== std.basicDa || hra !== std.hra) && !just) { alert('The salary differs from the standard for ' + grade + '. Please enter the justification.'); return false; } return true; };
+                switch (what) {
+                    case 'doc-verify': if (r !== 'hr_admin') return; return note('Document verified by HR (CV, educational certificates, Aadhaar)', { docVerified: { by: me, at } });
+                    case 'shortlist': if (r !== 'hr_admin') return; return note('Shortlisted by HR', { hrShortlisted: { by: me, at } });
+                    case 'hr-select': {
+                        if (r !== 'hr_admin') return;
+                        if (!rem) { alert('Please add your interview comments.'); return; }
+                        if (!c.docVerified) { const cb = document.getElementById('pp-docv'); if (!cb || !cb.checked) { alert('Please verify the documents and tick the box first.'); return; } c.docVerified = { by: me, at }; }
+                        if (!withDelay()) return;
+                        return P.move(c, ST.SUP, 'Shortlisted by HR after the F2F interview — forwarded to the Production Supervisor (interview date due within 24 hours)', { hrShortlisted: c.hrShortlisted || { by: me, at }, supInterview: null, contractorSupAck: null, hrInterview: Object.assign({}, c.hrInterview, { comments: rem, result: 'Shortlisted', by: me, at, date: P.day(), delay }) }, rem);
+                    }
+                    case 'sup-confirm': {
+                        const d = P.val('pp-sdate'), t = P.val('pp-stime'); if (!d) { alert('Choose the interview date.'); return; }
+                        if (d < P.day()) { alert('The interview date cannot be in the past.'); return; }
+                        const si = c.supInterview || {}, first = !this.supConfirmed(c), late = first && this.hoursSince(c.stageAt) > 24;
+                        return note((first ? 'Supervisor confirmed the interview for ' : 'Supervisor moved the interview to ') + P.nice(d) + (t ? ' ' + t : '') + (late ? ' (after the 24-hour limit)' : ''),
+                            { supInterview: Object.assign({}, si, { scheduled: d, time: t, confirmedAt: si.confirmedAt || at, confirmedBy: me, lateConfirm: !!(si.lateConfirm || late), by: me }) });
+                    }
+                    case 'sup-ack': if (r !== 'contractor') return; return note('Contractor lined up the candidate for the Supervisor interview on ' + P.nice((c.supInterview || {}).scheduled), { contractorSupAck: { by: currentContractorName, at, for: (c.supInterview || {}).scheduled || '' } });
+                    case 'sup-select': case 'sup-hold': {
+                        if (!rem) { alert(what === 'sup-hold' ? 'Please say what needs further discussion.' : 'Please add your interview comments.'); return; }
+                        if (!withDelay()) return;
+                        const res = what === 'sup-hold' ? 'Hold' : 'Selected', g = P.val('pp-grade');
+                        const si = Object.assign({}, c.supInterview, { comments: rem, grade: g, docsVerified: !!(document.getElementById('pp-docs') || {}).checked, result: res, by: me, at, date: P.day(), delay });
+                        return what === 'sup-hold' ? P.move(c, ST.HOLD, 'Supervisor: on hold / further discussion', { supInterview: si }, rem)
+                            : P.move(c, ST.HRV, 'Supervisor interview: selected, grade ' + g + ' — sent to the HR Officer', { recommendedGrade: g, supInterview: si }, rem);
+                    }
+                    case 'hrv-forward': {
+                        if (r !== 'hr_admin') return;
+                        if (Array.from(document.querySelectorAll('.pp-chk')).some(x => !x.checked)) { alert('Please confirm every check before submitting.'); return; }
+                        const desig = P.val('pp-desig'), grade = P.val('pp-grade'), basicDa = +P.val('pp-basic') || 0, hra = +P.val('pp-hra') || 0, just = P.val('pp-just');
+                        if (!desig) { alert('Enter the designation.'); return; }
+                        if (!salaryOk(grade, basicDa, hra, just) || !withDelay()) return;
+                        return P.move(c, ST.HEAD, 'HR Officer re-verified the documents and finalised ' + desig + ', grade ' + grade + ', gross ₹' + (basicDa + hra).toLocaleString('en-IN') + ' — sent to the HR Head',
+                            { recommendedGrade: grade, hrFinal: { designation: desig, grade, basicDa, hra, gross: basicDa + hra, justification: just, by: me, at }, hrVerification: { comments: rem || 'All checks confirmed', by: me, at, date: P.day(), delay } }, rem);
+                    }
+                    case 'head-approve': {
+                        if (!P.isHead()) return;
+                        const grade = P.val('pp-grade'), basicDa = +P.val('pp-basic') || 0, hra = +P.val('pp-hra') || 0, just = P.val('pp-just'), desig = P.val('pp-desig') || (c.hrFinal || {}).designation || c.position || '';
+                        if (!salaryOk(grade, basicDa, hra, just) || !withDelay()) return;
+                        return P.move(c, ST.APPR, 'HR Head approved — ' + desig + ', grade ' + grade + '; the contractor submits the joining date',
+                            { flow2: true, recommendedGrade: grade, headDecision: { result: 'Approved', grade, designation: desig, salary: { basicDa, hra, gross: basicDa + hra }, justification: just, remarks: rem, by: me, at, delay } }, rem);
+                    }
+                    case 'propose-join': {
+                        const d = P.val('pp-pjd'); if (!d) { alert('Enter the proposed joining date.'); return; } if (d < P.day()) { alert('The joining date cannot be in the past.'); return; }
+                        const by = r === 'contractor' ? currentContractorName : me;
+                        return note('Proposed joining date ' + P.nice(d) + ' submitted by ' + by, { proposedJoin: { date: d, remarks: P.val('pp-pjr'), by, at } });
+                    }
+                    case 'onb-save': { if (r !== 'hr_admin') return; const ck = {}; this.CHECKS.forEach(([k]) => { if ((document.getElementById('ob-' + k) || {}).checked) ck[k] = true; }); return note('Onboarding checklist saved (' + Object.keys(ck).length + ' of ' + this.CHECKS.length + ' items)', { onbChecks: ck }); }
+                    case 'onboard': {
+                        if (r !== 'hr_admin' || c.workerEmpId) return;
+                        const ck = {}; this.CHECKS.forEach(([k]) => { if ((document.getElementById('ob-' + k) || {}).checked) ck[k] = true; });
+                        if (Object.keys(ck).length < this.CHECKS.length) { alert('Please tick every onboarding and induction item.'); return; }
+                        if (!(document.getElementById('ob-final') || {}).checked) { alert('Please tick the final confirmation.'); return; }
+                        const date = P.val('pp-date'); if (!date) { alert('Enter the actual joining date.'); return; }
+                        if (date > P.day()) { alert('Onboarding is completed on the joining date; the date cannot be in the future.'); return; }
+                        const hd = c.headDecision || {}, grade = hd.grade || c.recommendedGrade, salary = hd.salary || P.struct(grade);
+                        const empId = P.createEmployee(c, grade, salary), w = workers.find(x => x.empId === empId);
+                        if (w) {
+                            if (hd.designation) w.designation = hd.designation;
+                            w.doj = date; w.status = 'Active'; w.verifiedBy = me; w.verifiedAt = at;
+                            w.payrollFrom = MONTHS[new Date(date + 'T00:00:00').getMonth()] + ' ' + date.slice(0, 4);
+                            w.induction = { items: { training: { done: true, date, by: me }, safety: { done: true, date, by: me }, docs: { done: true, date, by: me } }, completedAt: '' };
+                            w.onboarding = { checks: this.CHECKS.map(x => x[1]), by: me, at };
+                        }
+                        c.workerEmpId = empId;
+                        P.ppeForJoining(c, date);
+                        return P.move(c, ST.ONB, 'Onboarding checklist completed — Employee ID ' + empId + ' generated and added to the master (' + (w ? [w.division, w.contractor].filter(Boolean).join(' · ') : '') + '); joined on ' + P.nice(date),
+                            { onbChecks: ck, joining: { status: 'Joined', date, info: rem, by: me, at }, onboarding: { by: me, at } }, rem);
+                    }
+                    case 'no-join': { if (r !== 'hr_admin') return; if (!rem) { alert('Please record why the candidate did not join.'); return; } return P.move(c, ST.NOTJ, 'Did not join (recorded by HR)', { joining: { status: 'Not Joined', date: P.day(), info: rem, by: me, at } }, rem); }
+                    case 'duty': {
+                        if (!['supervisor', 'production_manager'].includes(r) || c.reportedDuty) return;
+                        return note('Reported for duty — confirmed by ' + me, { reportedDuty: { by: me, at, date: P.day() } });
+                    }
+                }
+            },
+
+            /* ---------- contractor update requests for their own employees; HR approves ---------- */
+            label(k) { const f = this.UPD_FIELDS.find(x => x[0] === k); return f ? f[1] : k === 'status' ? 'Status' : k; },
+            updForm(w) {
+                const mine = pendingSubmissions.filter(p => p.kind === 'update' && p.empId === w.empId);
+                const inp = ([k, l]) => '<div class="form-group"><label>' + escH(l) + '</label><input type="text" id="cu-' + k + '" value="' + escH(w[k] == null ? '' : w[k]) + '"></div>';
+                return '<p class="cw-hint">Change what is wrong or out of date. Your request goes to HR; the master changes only after HR approves it.</p>' +
+                    '<div class="mini-form" style="grid-template-columns:repeat(3,1fr)">' + this.UPD_FIELDS.map(inp).join('') +
+                    '<div class="form-group"><label>Status</label><select id="cu-status">' + HRM.STATUSES.map(s => '<option' + (s === (w.status || 'Active') ? ' selected' : '') + '>' + escH(s) + '</option>').join('') + '</select></div>' +
+                    '<div class="form-group"><label>Effective from</label><input type="date" id="cu-effective"></div>' +
+                    '<div class="form-group full-width"><label>Reason / remarks *</label><input type="text" id="cu-remarks"></div></div>' +
+                    '<div class="cw-decision"><button type="button" onclick="WF2.submitUpd(\'' + escH(w.empId) + '\')">Send to HR for approval</button></div>' +
+                    '<div class="section-header">Update requests for ' + escH(w.name) + '</div>' + this.updTable(mine);
+            },
+            submitUpd(empId) {
+                if (currentRole !== 'contractor' || this.viewer()) return;
+                const w = workers.find(x => x.empId === empId); if (!w || cw_normJs(w.contractor) !== cw_normJs(currentContractorName)) return;
+                const changes = {}, v = id => ((document.getElementById(id) || {}).value || '').trim();
+                this.UPD_FIELDS.forEach(([k]) => { const n = v('cu-' + k); if (n !== String(w[k] == null ? '' : w[k]).trim()) changes[k] = { from: w[k] == null ? '' : String(w[k]), to: n }; });
+                const st = v('cu-status'); if (st && st !== (w.status || 'Active')) changes.status = { from: w.status || 'Active', to: st };
+                if (!Object.keys(changes).length) { alert('Nothing has changed.'); return; }
+                const remarks = v('cu-remarks'); if (!remarks) { alert('Please give the reason for the change.'); return; }
+                if (changes.ifsc && changes.ifsc.to && !/^[A-Z]{4}0[A-Z0-9]{6}$/i.test(changes.ifsc.to)) { alert('The IFSC code is not valid.'); return; }
+                if (changes.pan && changes.pan.to && !/^[A-Z]{5}\d{4}[A-Z]$/i.test(changes.pan.to)) { alert('PAN should look like ABCDE1234F.'); return; }
+                if (changes.mobile && changes.mobile.to && !/^\d{10}$/.test(changes.mobile.to.replace(/\D/g, '').slice(-10))) { alert('Enter a 10-digit mobile number.'); return; }
+                pendingSubmissions.push({ id: uid('CU'), kind: 'update', empId: w.empId, name: w.name, contractor: w.contractor, division: w.division, changes, effective: v('cu-effective'), remarks,
+                    status: 'Pending HR Verification', requestedBy: currentContractorName, requestedAt: PIPE.iso() });
+                addAudit(currentContractorName + ' requested an update to ' + w.empId + ' (' + Object.keys(changes).map(k => this.label(k)).join(', ') + ') — sent to HR');
+                persistAll(); HRM.renderProfile(); alert('Sent to HR for approval.');
+            },
+            chgText(p) { return Object.entries(p.changes || {}).map(([k, c]) => '<div style="font-size:11px"><b>' + escH(this.label(k)) + '</b>: ' + escH(c.from || '-') + ' → ' + escH(c.to || '-') + '</div>').join('') + (p.effective ? '<div style="font-size:10px;color:var(--aw-muted)">from ' + escH(SOC.nice(p.effective)) + '</div>' : ''); },
+            updTable(list) {
+                const hr = currentRole === 'hr_admin' && !this.viewer();
+                return DASH.table(['Employee', 'Changes', 'Reason', 'Requested', 'Status', ''], list.map(p => [escH(p.name) + '<div style="font-size:10px;color:var(--aw-muted)">' + escH(p.empId) + ' · ' + escH(p.contractor || '') + '</div>', this.chgText(p), escH(p.remarks || ''),
+                    escH(p.requestedBy || '') + '<div style="font-size:10px">' + escH(this.when(p.requestedAt)) + '</div>', statusBadge(p.status) + (p.decidedBy ? '<div style="font-size:10px">' + escH(p.decidedBy + ' · ' + this.when(p.decidedAt)) + '</div>' : '') + (p.hrRemarks ? '<div style="font-size:10px">' + escH(p.hrRemarks) + '</div>' : ''),
+                    hr && p.status === 'Pending HR Verification' ? '<button type="button" class="action-btn edit" onclick="WF2.decideUpd(\'' + escH(p.id) + '\',true)">Approve</button> <button type="button" class="action-btn delete" onclick="WF2.decideUpd(\'' + escH(p.id) + '\',false)">Reject</button>' : '']), 'No update requests.');
+            },
+            decideUpd(id, ok) {
+                if (currentRole !== 'hr_admin' || this.viewer()) return;
+                const p = pendingSubmissions.find(x => x.id === id); if (!p || p.status !== 'Pending HR Verification') return;
+                const w = workers.find(x => x.empId === p.empId); let why = '';
+                if (!ok) { why = prompt('Reason for rejecting (shown to the contractor):', ''); if (why === null) return; if (!why.trim()) { alert('Please give a reason.'); return; } }
+                else if (!w) { alert('Employee ' + p.empId + ' is not in the master.'); return; }
+                else if (!confirm('Apply these changes to ' + w.name + ' (' + w.empId + ')?')) return;
+                if (ok) {
+                    const ch = p.changes || {};
+                    if (ch.status && ch.status.to !== (w.status || 'Active')) w.statusHistory = (w.statusHistory || []).concat([{ from: w.status || 'Active', to: ch.status.to, effective: p.effective || PIPE.day(), reason: p.remarks, by: this.me(), at: PIPE.iso(), source: 'Contractor request ' + p.id }]);
+                    Object.entries(ch).forEach(([k, c]) => { w[k] = k === 'ifsc' || k === 'pan' ? String(c.to).toUpperCase() : c.to; });
+                    HRM.log(w, ch.status ? 'Status' : 'Update', 'Contractor update approved by HR: ' + Object.keys(ch).map(k => this.label(k)).join(', ') + (p.effective ? ' (from ' + SOC.nice(p.effective) + ')' : ''), ch);
+                }
+                p.status = ok ? 'Approved' : 'Rejected'; p.hrRemarks = ok ? '' : why.trim(); p.decidedBy = this.me(); p.decidedAt = PIPE.iso();
+                addAudit('HR ' + (ok ? 'approved' : 'rejected') + ' the contractor update request for ' + p.empId);
+                persistAll(); try { renderWorkersTable(); } catch (e) { } HRM.render(); PIPE.refresh();
+            }
+        };
+
+        (function () {
+            // who acts now / what is mine, for the new steps
+            const ownerOld = PIPE.owner.bind(PIPE), mineOld = PIPE.mine.bind(PIPE), visOld = RECRUIT.visible, openOld = RECRUIT.open.bind(RECRUIT), fbOld = PIPE.flagBadge.bind(PIPE);
+            PIPE.owner = function (c) {
+                if (c.status === ST.HOLD) return 'Production Supervisor (on hold)';
+                if (c.status === ST.SUP && !WF2.supConfirmed(c)) return 'Production Supervisor (confirm the date within 24h)';
+                if (c.status === ST.APPR && WF2.isNew(c)) return c.proposedJoin ? 'HR Officer (onboarding on ' + SOC.nice(c.proposedJoin.date) + ')' : 'Contractor (joining date)';
+                if (c.status === ST.ONB && c.flow2 && !c.reportedDuty) return 'Supervisor (reported for duty)';
+                return ownerOld(c);
+            };
+            PIPE.mine = function (c) {
+                const r = currentRole, s = c.status, div = c.division === currentDivision, own = r === 'contractor' && cw_normJs(c.contractor) === cw_normJs(currentContractorName);
+                if ((r === 'supervisor' || r === 'production_manager') && div && (s === ST.HOLD || (s === ST.ONB && c.flow2 && !c.reportedDuty))) return true;
+                if (own && s === ST.SUP) return WF2.supConfirmed(c) && !WF2.supAcked(c);
+                if (own && s === ST.APPR && WF2.isNew(c)) return !c.proposedJoin;
+                if (r === 'hr_admin' && s === ST.APPR && WF2.isNew(c)) return !!c.proposedJoin;
+                return mineOld(c);
+            };
+            RECRUIT.visible = function () {
+                const l = visOld.call(RECRUIT);
+                if (currentRole === 'production_manager' || currentRole === 'supervisor') return l.concat(candidates.filter(c => c.division === currentDivision && c.status === ST.HOLD && !l.includes(c)));
+                return l;
+            };
+            // a contractor accepts the requisition before submitting candidates for it
+            RECRUIT.open = function (reqId, cand) {
+                if (currentRole === 'contractor' && !cand && !WF2.accepted(reqId, currentContractorName)) {
+                    const r = requisitions.find(x => x.id === reqId);
+                    if (!confirm('Please accept requisition ' + reqId + (r ? ' — ' + r.position + ' ×' + r.count : '') + ' first.\nAccept it now and continue to submit a candidate?')) return;
+                    WF2.accept(reqId);
+                }
+                return openOld(reqId, cand);
+            };
+            PIPE.flagBadge = function (a) {
+                const acc = WF2.accepted(a.r.id, a.con);
+                return fbOld(a) + ' ' + (acc ? '<span class="badge badge-active" title="' + escH(acc.by + ' · ' + WF2.when(acc.acceptedAt)) + '">accepted ' + escH(SOC.nice(acc.acceptedAt)) + '</span>'
+                    : currentRole === 'contractor' ? '<button type="button" class="action-btn edit" onclick="WF2.acceptAsk(\'' + escH(a.r.id) + '\')">Accept</button>' : '<span class="badge badge-pending">not accepted yet</span>');
+            };
+
+            // notifications and the dashboard's "Waiting for you" list
+            const nl = NOTIF.list.bind(NOTIF);
+            NOTIF.list = function () {
+                const out = nl(), r = currentRole; if (!r) return out;
+                const add = (lvl, text, fn) => out.push({ lvl, text, fn }), cand = c => 'PIPE.openCand(\'' + c.id + '\')', recent = t => !!t && PIPE.cdays(t) <= 7;
+                const line = r === 'supervisor' || r === 'production_manager';
+                if (r === 'contractor') PIPE.assignments().forEach(a => { if (!WF2.accepted(a.r.id, a.con) && a.flag !== 'submitted') add(a.days >= 2 ? 'red' : 'amber', 'Accept requisition ' + a.r.id + ' (' + a.r.position + ' ×' + a.r.count + ') — day ' + a.days + ' of 7', 'WF2.acceptAsk(\'' + a.r.id + '\')'); });
+                if (r === 'hr_admin') PIPE.assignments().forEach(a => { if (!WF2.accepted(a.r.id, a.con) && a.flag !== 'submitted' && a.days >= 2) add('amber', a.con + ' has not accepted requisition ' + a.r.id + ' (day ' + a.days + ' of 7)', "PIPE.go('dashboard')"); });
+                candidates.forEach(c => {
+                    const own = r === 'contractor' && cw_normJs(c.contractor) === cw_normJs(currentContractorName), div = line && c.division === currentDivision, t = WF2.sup24(c), si = c.supInterview || {};
+                    if (c.status === ST.SUP) {
+                        if (t && t.late && (r === 'hr_admin' || own)) add('red', 'Reminder: the Supervisor has not confirmed the interview date for ' + c.name + ' (over 24 hours)', cand(c));
+                        if (t && div) add(t.late ? 'red' : 'amber', 'Confirm the interview date for ' + c.name + (t.late ? ' — 24-hour limit passed' : ' — ' + t.left + 'h left'), cand(c));
+                        if (!t && own && !WF2.supAcked(c)) add('amber', 'Supervisor interview for ' + c.name + ' on ' + SOC.nice(si.scheduled) + (si.time ? ' ' + si.time : '') + ' — line up the candidate', cand(c));
+                        if (!t && r === 'hr_admin' && recent(si.confirmedAt)) add('info', 'Supervisor confirmed the interview for ' + c.name + ' on ' + SOC.nice(si.scheduled), cand(c));
+                    }
+                    if (c.status === ST.HOLD && (div || r === 'hr_admin')) add('amber', c.name + ' on hold / further discussion with the Supervisor', cand(c));
+                    if (c.status === ST.APPR && WF2.isNew(c)) {
+                        if (own && !c.proposedJoin) add('amber', c.name + ' approved by the HR Head — submit the proposed joining date', cand(c));
+                        if (r === 'hr_admin' && c.proposedJoin) add(c.proposedJoin.date <= PIPE.day() ? 'red' : 'amber', c.name + ' joins on ' + SOC.nice(c.proposedJoin.date) + ' — onboarding & induction checklist', cand(c));
+                    }
+                    if (c.status === ST.ONB && c.flow2) {
+                        if (!c.reportedDuty && div) add('amber', c.name + ' (' + (c.workerEmpId || '') + ') onboarded — confirm Reported for Duty', cand(c));
+                        if (!c.reportedDuty && own && recent(c.stageAt)) add('info', c.name + ' onboarded — Employee ID ' + (c.workerEmpId || ''), cand(c));
+                        if (c.reportedDuty && recent(c.reportedDuty.at) && (r === 'hr_admin' || own || (r === 'production_manager' && c.division === currentDivision))) add('info', c.name + ' (' + (c.workerEmpId || '') + ') reported for duty — confirmed by ' + c.reportedDuty.by, cand(c));
+                    }
+                });
+                if (r === 'hr_admin') pendingSubmissions.filter(p => p.kind === 'update' && p.status === 'Pending HR Verification').forEach(p => add('amber', 'Contractor update request: ' + p.name + ' (' + p.empId + ')', "PIPE.go('hrm')"));
+                if (r === 'contractor') pendingSubmissions.filter(p => p.kind === 'update' && /Approved|Rejected/.test(p.status || '') && recent(p.decidedAt) && cw_normJs(p.contractor) === cw_normJs(currentContractorName)).forEach(p => add('info', 'HR ' + p.status.toLowerCase() + ' your update for ' + p.name + (p.hrRemarks ? ': ' + p.hrRemarks : ''), "PIPE.go('hrm')"));
+                return out.sort((a, b) => ({ red: 0, amber: 1, info: 2 }[a.lvl] - { red: 0, amber: 1, info: 2 }[b.lvl]));
+            };
+
+            // update requests are kept apart from new-employee registrations
+            const only = (fn) => function () { const all = pendingSubmissions; pendingSubmissions = all.filter(p => p.kind !== 'update'); try { return fn.apply(this, arguments); } finally { pendingSubmissions = all; } };
+            const rl = only(HRM.regList);
+            HRM.regList = function () {
+                let h = rl.call(HRM) || '';
+                const con = currentRole === 'contractor', upd = pendingSubmissions.filter(p => p.kind === 'update' && (con ? cw_normJs(p.contractor) === cw_normJs(currentContractorName) : p.status === 'Pending HR Verification'));
+                if (upd.length) h = '<div class="section-header">' + (con ? 'My employee update requests' : 'Employee updates from contractors — waiting for HR (' + upd.length + ')') + '</div>' + WF2.updTable(upd) + h;
+                return h;
+            };
+            renderPendingApprovals = only(renderPendingApprovals);
+            const tabsOld = HRM.tabs.bind(HRM);
+            HRM.tabs = function () { const t = tabsOld(); if (currentRole === 'contractor' && !WF2.viewer()) t.push(['cupdate', 'Request update']); return t; };
+            HRM.t_cupdate = function (w) { return WF2.updForm(w); };
+        })();
 
         fetch('/whoami', { cache: 'no-store', credentials: 'same-origin' })
             .then(r => r.ok ? r.json() : Promise.reject(r.status))
