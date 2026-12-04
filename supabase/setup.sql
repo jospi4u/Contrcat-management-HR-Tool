@@ -425,6 +425,28 @@ begin
         rejected := rejected || jsonb_build_array(jsonb_build_object('c', x->>'c', 'id', x->>'id')); continue;
       end if;
       d := prev.data || jsonb_build_object('status', d->'status', 'prodClearance', d->'prodClearance', 'history', d->'history');
+    elsif u.role = 'contractor' and x->>'c' = 'workers' then
+      -- low-risk details of the contractor's own employee (mobile, emergency contact, addresses) are approved by rule and
+      -- HR is informed; nothing else on the record can change here (salary, bank, status and the rest still need HR)
+      if prev.collection is null or cw_norm(prev.contractor) is distinct from cw_norm(u.contractor) then
+        rejected := rejected || jsonb_build_array(jsonb_build_object('c', x->>'c', 'id', x->>'id')); continue;
+      end if;
+      cur := '{}'::jsonb;
+      for k in select unnest(array['mobile', 'emergency', 'presAddr', 'permAddr']) loop
+        if coalesce(d->>k, '') is distinct from coalesce(prev.data->>k, '') then
+          cur := cur || jsonb_build_object(k, jsonb_build_object('from', coalesce(prev.data->>k, ''), 'to', left(coalesce(d->>k, ''), 300)));
+        end if;
+      end loop;
+      if cur = '{}'::jsonb then
+        rejected := rejected || jsonb_build_array(jsonb_build_object('c', x->>'c', 'id', x->>'id')); continue;
+      end if;
+      d := prev.data;
+      for k in select jsonb_object_keys(cur) loop d := d || jsonb_build_object(k, cur->k->'to'); end loop;
+      d := d || jsonb_build_object('log', coalesce(prev.data->'log', '[]'::jsonb) || jsonb_build_array(jsonb_build_object(
+             'at', to_char(now() at time zone 'Asia/Kolkata', 'DD/MM/YYYY, HH24:MI:SS'), 'by', coalesce(u.name, u.user_id), 'type', 'Update',
+             'text', 'Auto-approved by rule (low-risk contractor update): ' || (select string_agg(kk, ', ') from jsonb_object_keys(cur) kk),
+             'changes', cur)));
+      n_con := prev.contractor; n_div := prev.division; n_emp := prev.emp_id;
     elsif not cw_can_write(u, x->>'c', prev, x->>'contractor', x->>'division') then
       rejected := rejected || jsonb_build_array(jsonb_build_object('c', x->>'c', 'id', x->>'id')); continue;
     end if;
@@ -879,7 +901,8 @@ begin
     end if;
 
   elsif c = 'pendingSubmissions' then
-    if st = 'Pending HR Verification' and d->>'kind' = 'update' then msgs := msgs || jsonb_build_array(cw_mail_msg(hr, 'Employee update request: ' || nm, 'A contractor has requested changes to an employee. Please approve or reject them in Employee Management.', info));
+    if st = 'Auto-approved' and d->>'kind' = 'update' then msgs := msgs || jsonb_build_array(cw_mail_msg(hr, 'For information — employee details updated: ' || nm, 'A contractor updated low-risk details (mobile, emergency contact or address). They were applied automatically by rule; you can review them in Employee Management.', info));
+    elsif st = 'Pending HR Verification' and d->>'kind' = 'update' then msgs := msgs || jsonb_build_array(cw_mail_msg(hr, 'Employee update request: ' || nm, 'A contractor has requested changes to an employee. Please approve or reject them in Employee Management.', info));
     elsif st = 'Pending HR Verification' then msgs := msgs || jsonb_build_array(cw_mail_msg(hr, 'Verify new employee: ' || nm, 'A contractor has registered a new employee for HR verification.', info));
     elsif st in ('Returned for Correction', 'Rejected') then msgs := msgs || jsonb_build_array(cw_mail_msg(cw_mail_to(array['contractor'], null, cn, null), 'Registration ' || lower(st) || ': ' || nm, coalesce(nullif(d->>'hrRemarks', ''), st), info));
     end if;
