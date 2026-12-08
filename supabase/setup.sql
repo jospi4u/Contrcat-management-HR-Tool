@@ -288,7 +288,9 @@ language sql stable as $$
     when 'hr_admin' then true
     when 'gm_production' then r.collection in ('requisitions','candidates','workers','reqAccepts',
                                                -- GM dashboard: attendance and attrition across all divisions (no payroll)
-                                               'attendanceRecords','punches','leaveRequests','resignations')
+                                               'attendanceRecords','punches','leaveRequests','resignations',
+                                               -- OT approval, skill matrix and assessments across all divisions
+                                               'otRequests','skillAssessments')
       -- a GM who is also a division's HOD (division set on the login) sees that division like its HOD does
       or (r.collection in ('exitClearances','regularizations') and cw_in_div(u.division, r.division))
     when 'contractor' then
@@ -296,6 +298,7 @@ language sql stable as $$
                         'wageRegisters','invoices','attendanceRecords','exitClearances',
                         'punches','leaveRequests',   -- contractor dashboard: their own workers present / on leave today
                         'contractorDocs',            -- Document Center: their own agreements, licence, Form II
+                        'otRequests',                -- OT approved for their own workers
                         'reqAccepts')                -- requisitions they have accepted
         and cw_norm(r.contractor) = cw_norm(u.contractor))
       or (r.collection = 'requisitions' and exists (
@@ -307,7 +310,7 @@ language sql stable as $$
           and coalesce(r.emp_id, r.data->>'empId') = u.emp_id)
     else -- production_manager, supervisor
       r.collection in ('workers','requisitions','resignations','exitClearances','attendanceRecords','candidates','reqAccepts',
-                       'leaveRequests','regularizations','punches')
+                       'leaveRequests','regularizations','punches','otRequests','skillAssessments')
         and cw_in_div(u.division, r.division)
   end end
 $$;
@@ -328,13 +331,14 @@ returns boolean language sql stable as $$
       )
     when 'gm_production' then (p_coll = 'requisitions' and prev.collection is not null)
       -- GM who is also a division's HOD: the HOD's rights in that division
-      or (p_coll in ('requisitions','exitClearances')
+      or (p_coll in ('requisitions','exitClearances','otRequests','skillAssessments')
         and cw_in_div(u.division, new_division)
         and (prev is null or prev.collection is null or cw_in_div(u.division, prev.division)))
       or (p_coll = 'candidates' and prev.collection is not null and cw_in_div(u.division, prev.division))
     when 'employee' then false   -- handled in cw_save: own requests only
     else -- production_manager, supervisor
-      (p_coll in ('requisitions','exitClearances')
+      -- OT requests and skill assessments for their own division (the app keeps who approves what)
+      (p_coll in ('requisitions','exitClearances','otRequests','skillAssessments')
         and cw_in_div(u.division, new_division)
         and (prev is null or prev.collection is null or cw_in_div(u.division, prev.division)))
       -- interview decision on a candidate HR forwarded to their division

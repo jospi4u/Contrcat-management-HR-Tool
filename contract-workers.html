@@ -8629,6 +8629,404 @@
             setInterval(() => AIX2.sweep(), 120000);
         })();
 
+        /* =========================================================
+           SKILLS, OT CONTROL, JD LIBRARY AND HR REPORT PACK (December 2026)
+           Added on top of the existing app; nothing existing changes.
+           1) JD & competency library: HR keeps one JD per position; the AI CV match reads it.
+           2) OT control: OT is approved before it is worked. Supervisor raises, the HOD approves;
+              anything over the OT limits also needs HR. eSSL OT above the approved hours is flagged.
+           3) Skill matrix and yearly assessment: Supervisor / HOD score each worker on the
+              position's competencies; the HOD confirms. A promotion shows the latest assessment.
+           4) One-click HR report pack in Excel.
+           ========================================================= */
+        var otRequests = [], skillAssessments = [], jdLibrary = [], otPolicy = { day: 4, month: 50, quarter: 50 };
+        SYNC.collections.otRequests = { get: () => otRequests, set: v => { otRequests = v; }, key: x => x.id };
+        SYNC.collections.skillAssessments = { get: () => skillAssessments, set: v => { skillAssessments = v; }, key: x => x.id };
+        (function () {
+            const sn = SYNC.settingsNow, sa = SYNC.applySettings;
+            SYNC.settingsNow = function () { return Object.assign(sn(), { jdLibrary, otPolicy }); };
+            SYNC.applySettings = function (s) {
+                sa(s);
+                if (Array.isArray(s.jdLibrary)) jdLibrary = s.jdLibrary;
+                if (s.otPolicy && typeof s.otPolicy === 'object') otPolicy = Object.assign({ day: 4, month: 50, quarter: 50 }, s.otPolicy);
+            };
+        })();
+
+        var SKX = {
+            LEVELS: ['', '1 · Learning', '2 · Can do with help', '3 · Can do alone', '4 · Can teach others'],
+            GENERAL: ['Job knowledge', 'Quality of work', 'Safety practice', 'Attendance and discipline', 'Teamwork'],
+            tab: { ot: 'mine', skill: 'list', jd: '' },
+            viewer() { return !!(typeof signedInUser !== 'undefined' && signedInUser && signedInUser.access === 'viewer'); },
+            hr() { return currentRole === 'hr_admin' && !this.viewer(); },
+            hod() { return currentRole === 'production_manager' && !this.viewer(); },
+            sup() { return currentRole === 'supervisor' && !this.viewer(); },
+            gm() { return currentRole === 'gm_production'; },
+            line() { return this.hr() || this.hod() || this.sup(); },
+            me() { return PIPE.meName(); },
+            iso() { return new Date().toISOString(); },
+            today() { const d = new Date(); return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0'); },
+            myDivs() { return String((typeof signedInUser !== 'undefined' && signedInUser && signedInUser.division) || currentDivision || '').split('|').map(s => s.trim()).filter(Boolean); },
+            allDivs() { return this.hr() || this.gm() || currentRole === 'hr_admin'; },
+            inScope(div) { return this.allDivs() || this.myDivs().includes(div); },
+            active(w) { return !w.status || w.status === 'Active'; },
+            scopeWorkers() {
+                if (currentRole === 'contractor') return workers.filter(w => this.active(w) && w.contractor === currentContractorName);
+                return workers.filter(w => this.active(w) && this.inScope(w.division));
+            },
+            v(id) { const e = document.getElementById(id); return e ? String(e.value || '').trim() : ''; },
+            lines(t) { return String(t || '').split(/\r?\n|;/).map(s => s.trim()).filter(Boolean); },
+            norm(p) { return String(p || '').split('|').pop().trim().toLowerCase(); },
+            periodOf(date) { const d = new Date(date + 'T00:00:00'); return isNaN(d) ? '' : MONTHS[d.getMonth()] + ' ' + d.getFullYear(); },
+            quarterOf(date) { const d = new Date(date + 'T00:00:00'); return isNaN(d) ? '' : d.getFullYear() + '-Q' + (Math.floor(d.getMonth() / 3) + 1); },
+            save(text) { persistAll(); if (text) addAudit(text); },
+            box(title, body, color) { return '<div class="cw-panel" style="margin:10px 0' + (color ? ';border-left:3px solid ' + color : '') + '"><b style="color:var(--aw-gold)">' + title + '</b>' + body + '</div>'; },
+            table(head, rows, empty) {
+                if (!rows.length) return '<p class="cw-hint">' + (empty || 'Nothing here.') + '</p>';
+                return '<div style="overflow-x:auto"><table class="data-table"><thead><tr>' + head.map(h => '<th>' + h + '</th>').join('') + '</tr></thead><tbody>' + rows.map(r => '<tr>' + r.map(c => '<td>' + c + '</td>').join('') + '</tr>').join('') + '</tbody></table></div>';
+            },
+            tabs(key, list, fn) { return '<div class="cw-filter" style="margin:6px 0 10px">' + list.map(([k, l]) => '<button type="button" class="' + (this.tab[key] === k ? 'active' : '') + '" onclick="SKX.tab.' + key + '=\'' + k + '\';SKX.' + fn + '()">' + l + '</button>').join('') + '</div>'; },
+
+            // ---------------- 1) JD & competency library ----------------
+            jdFor(position) {
+                const p = this.norm(position); if (!p) return null;
+                return jdLibrary.find(j => this.norm(j.position) === p) || null;
+            },
+            competencies(position) { const j = this.jdFor(position); return j && j.comp && j.comp.length ? j.comp : this.GENERAL; },
+            positions() {
+                const s = new Set();
+                requisitions.forEach(r => r.position && s.add(String(r.position).split('|').pop().trim()));
+                workers.forEach(w => w.designation && s.add(String(w.designation).trim()));
+                jdLibrary.forEach(j => s.add(j.position));
+                return Array.from(s).filter(Boolean).sort();
+            },
+            renderJD() {
+                const el = document.getElementById('skx-jd-body'); if (!el) return;
+                const edit = this.tab.jd ? jdLibrary.find(j => j.id === this.tab.jd) : null, hr = this.hr();
+                let h = '<p class="cw-hint">One job description per position: the duties, the must-have requirements and the competencies. When a CV arrives, the AI match checks it against this JD before anyone meets the candidate. The competencies are also the skill matrix used in the yearly assessment.</p>';
+                if (hr) {
+                    const j = edit || {};
+                    h += this.box(edit ? 'Edit JD: ' + escH(j.position) : 'Add a JD',
+                        '<div class="mini-form" style="grid-template-columns:repeat(3,1fr)">' +
+                        '<div class="form-group"><label>Position *</label><input id="jd-position" list="jd-pos-list" value="' + escH(j.position || '') + '"><datalist id="jd-pos-list">' + this.positions().map(p => '<option value="' + escH(p) + '">').join('') + '</datalist></div>' +
+                        '<div class="form-group"><label>Skill grade</label><input id="jd-grade" value="' + escH(j.grade || '') + '" placeholder="e.g. Skilled"></div>' +
+                        '<div class="form-group"><label>Minimum experience (years)</label><input id="jd-exp" type="number" min="0" value="' + escH(j.exp == null ? '' : j.exp) + '"></div>' +
+                        '<div class="form-group" style="grid-column:span 3"><label>Job description (duties)</label><textarea id="jd-text" rows="4">' + escH(j.jd || '') + '</textarea></div>' +
+                        '<div class="form-group"><label>Must-have requirements (one per line)</label><textarea id="jd-must" rows="5" placeholder="ITI Fitter&#10;2 years on CNC">' + escH((j.must || []).join('\n')) + '</textarea></div>' +
+                        '<div class="form-group"><label>Good to have (one per line)</label><textarea id="jd-nice" rows="5">' + escH((j.nice || []).join('\n')) + '</textarea></div>' +
+                        '<div class="form-group"><label>Competencies for the skill matrix (one per line)</label><textarea id="jd-comp" rows="5" placeholder="Reading drawings&#10;Machine setting&#10;Quality checks&#10;Safety practice">' + escH((j.comp || []).join('\n')) + '</textarea></div>' +
+                        '</div><div class="cw-decision"><button type="button" onclick="SKX.saveJD()">' + (edit ? 'Save changes' : 'Add JD') + '</button>' + (edit ? '<button type="button" class="cw-btn-ghost" onclick="SKX.tab.jd=\'\';SKX.renderJD()">Cancel</button><button type="button" class="cw-btn-ghost" onclick="SKX.delJD(\'' + escH(j.id) + '\')">Remove this JD</button>' : '') + '</div>');
+                }
+                const missing = this.positions().filter(p => !this.jdFor(p));
+                h += '<div class="section-header">JD library (' + jdLibrary.length + ')</div>' + this.table(['Position', 'Grade', 'Min. exp.', 'Must-have', 'Competencies', 'Updated', ''],
+                    jdLibrary.slice().sort((a, b) => a.position.localeCompare(b.position)).map(j => [
+                        '<b>' + escH(j.position) + '</b>' + (j.jd ? '<div class="cw-hint" style="max-width:340px">' + escH(j.jd.slice(0, 160)) + (j.jd.length > 160 ? '…' : '') + '</div>' : ''),
+                        escH(j.grade || '—'), j.exp != null && j.exp !== '' ? escH(j.exp) + ' yr' : '—',
+                        (j.must || []).map(escH).join('<br>') || '—', (j.comp || []).map(escH).join('<br>') || '<span class="cw-hint">General list</span>',
+                        escH((j.at || '').slice(0, 10)) + '<div class="cw-hint">' + escH(j.by || '') + '</div>',
+                        hr ? '<button type="button" class="cw-btn-ghost" onclick="SKX.tab.jd=\'' + escH(j.id) + '\';SKX.renderJD();window.scrollTo(0,0)">Edit</button>' : '']),
+                    'No JDs yet.' + (hr ? ' Add one above.' : ' HR adds them.'));
+                if (missing.length) h += '<p class="cw-hint">Positions in use without a JD: ' + missing.map(escH).join(', ') + '. Until a JD is added, the CV match uses the requisition only and the assessment uses the general competencies (' + this.GENERAL.join(', ') + ').</p>';
+                el.innerHTML = h;
+            },
+            saveJD() {
+                if (!this.hr()) return;
+                const position = this.v('jd-position'); if (!position) { alert('Enter the position.'); return; }
+                const other = jdLibrary.find(j => this.norm(j.position) === this.norm(position) && j.id !== this.tab.jd);
+                if (other) { alert('There is already a JD for ' + other.position + '. Edit that one instead.'); return; }
+                const rec = { id: this.tab.jd || 'JD' + Date.now(), position, grade: this.v('jd-grade'), exp: this.v('jd-exp'), jd: this.v('jd-text'),
+                    must: this.lines(this.v('jd-must')), nice: this.lines(this.v('jd-nice')), comp: this.lines(this.v('jd-comp')), by: this.me(), at: this.iso() };
+                const i = jdLibrary.findIndex(j => j.id === rec.id);
+                jdLibrary = i >= 0 ? jdLibrary.map((j, k) => k === i ? rec : j) : jdLibrary.concat([rec]);
+                this.tab.jd = ''; this.save(this.me() + (i >= 0 ? ' updated' : ' added') + ' the JD for ' + position); this.renderJD();
+            },
+            delJD(id) {
+                if (!this.hr()) return; const j = jdLibrary.find(x => x.id === id); if (!j || !confirm('Remove the JD for ' + j.position + '?')) return;
+                jdLibrary = jdLibrary.filter(x => x.id !== id); this.tab.jd = ''; this.save(this.me() + ' removed the JD for ' + j.position); this.renderJD();
+            },
+            // the AI CV match gets the full JD when the position has one
+            jdInput(req) {
+                const j = this.jdFor(req && req.position); if (!j) return req;
+                return Object.assign({}, req, { jobDescription: j.jd || '', mustHave: j.must || [], goodToHave: j.nice || [], competencies: j.comp || [], minExperienceYears: j.exp || '' });
+            },
+
+            // ---------------- 2) OT control ----------------
+            used(empId, date, statuses, skipId) {
+                const p = this.periodOf(date), q = this.quarterOf(date);
+                let day = 0, month = 0, quarter = 0;
+                otRequests.forEach(o => {
+                    if (o.empId !== empId || o.id === skipId || !statuses.includes(o.status)) return;
+                    const h = +o.hours || 0;
+                    if (o.date === date) day += h; if (this.periodOf(o.date) === p) month += h; if (this.quarterOf(o.date) === q) quarter += h;
+                });
+                return { day, month, quarter };
+            },
+            limitCheck(empId, date, hours, skipId) {
+                const u = this.used(empId, date, ['Approved', 'Pending HOD', 'Pending HR'], skipId), out = [];
+                if (u.day + hours > +otPolicy.day) out.push('day ' + (u.day + hours) + ' h > ' + otPolicy.day);
+                if (u.month + hours > +otPolicy.month) out.push('month ' + (u.month + hours) + ' h > ' + otPolicy.month);
+                if (u.quarter + hours > +otPolicy.quarter) out.push('quarter ' + (u.quarter + hours) + ' h > ' + otPolicy.quarter);
+                return out;
+            },
+            badge(s) {
+                const c = { 'Approved': 'badge-active', 'Rejected': 'badge-danger', 'Pending HOD': 'badge-pending', 'Pending HR': 'badge-pending', 'Submitted': 'badge-pending', 'Confirmed': 'badge-active' }[s] || 'badge-neutral';
+                return '<span class="badge ' + c + '">' + escH(s) + '</span>';
+            },
+            renderOT() {
+                const el = document.getElementById('skx-ot-body'); if (!el) return;
+                const hr = this.hr(), hod = this.hod(), line = this.line(), con = currentRole === 'contractor';
+                const scope = otRequests.filter(o => con ? o.contractor === currentContractorName : this.inScope(o.division));
+                const waiting = scope.filter(o => (hod && o.status === 'Pending HOD' && this.myDivs().includes(o.division)) || (hr && o.status === 'Pending HR'));
+                let h = '<p class="cw-hint">OT is approved <b>before</b> it is worked. The Supervisor raises it, the HOD approves it, and anything over the limits (per day ' + escH(otPolicy.day) + ' h, per month ' + escH(otPolicy.month) + ' h, per quarter ' + escH(otPolicy.quarter) + ' h) also needs HR. After the month, eSSL OT above the approved hours is flagged.</p>';
+                h += this.tabs('ot', [['mine', 'Requests' + (waiting.length ? ' (' + waiting.length + ' waiting for you)' : '')]].concat(line ? [['new', 'Raise OT']] : [], [['check', 'Approved vs actual (eSSL)']], hr ? [['policy', 'OT limits']] : []), 'renderOT');
+                if (this.tab.ot === 'new' && line) h += this.otForm();
+                else if (this.tab.ot === 'check') h += this.otCheck();
+                else if (this.tab.ot === 'policy' && hr) h += this.box('OT limits', '<p class="cw-hint">Set these to the limits in your state\'s Factories Rules and Aristo\'s own policy. A request over any limit goes to HR after the HOD.</p><div class="mini-form" style="grid-template-columns:repeat(3,1fr)"><div class="form-group"><label>Max OT per day (hours)</label><input type="number" id="otp-day" value="' + escH(otPolicy.day) + '"></div><div class="form-group"><label>Max OT per month (hours)</label><input type="number" id="otp-month" value="' + escH(otPolicy.month) + '"></div><div class="form-group"><label>Max OT per quarter (hours)</label><input type="number" id="otp-quarter" value="' + escH(otPolicy.quarter) + '"></div></div><div class="cw-decision"><button type="button" onclick="SKX.savePolicy()">Save limits</button></div>');
+                else {
+                    if (waiting.length) h += '<div class="section-header">Waiting for your approval (' + waiting.length + ')</div>' + this.otRows(waiting, true);
+                    h += '<div class="section-header">All OT requests</div>' + this.otRows(scope.filter(o => !waiting.includes(o)).sort((a, b) => (b.date || '').localeCompare(a.date || '')).slice(0, 300), false);
+                }
+                el.innerHTML = h;
+            },
+            otRows(list, act) {
+                return this.table(['Date', 'Worker', 'Division · Contractor', 'Hours', 'Reason', 'Limit check', 'Raised by', 'Status', act ? 'Decision' : 'Approved by'],
+                    list.map(o => [escH(o.date), escH(o.name) + '<div class="cw-hint">' + escH(o.empId) + '</div>', escH(o.division) + '<div class="cw-hint">' + escH(o.contractor || '') + '</div>', '<b>' + escH(o.hours) + '</b>', escH(o.reason || ''),
+                        o.over && o.over.length ? '<span style="color:#f85149">Over limit: ' + escH(o.over.join('; ')) + '</span>' : '<span style="color:#3fb950">Within limits</span>',
+                        escH(o.raisedBy || '') + '<div class="cw-hint">' + escH((o.raisedAt || '').slice(0, 10)) + '</div>', this.badge(o.status),
+                        act ? '<div class="cw-decision" style="margin:0"><button type="button" onclick="SKX.decideOT(\'' + escH(o.id) + '\',true)">Approve</button><button type="button" class="cw-btn-ghost" onclick="SKX.decideOT(\'' + escH(o.id) + '\',false)">Reject</button></div>'
+                            : escH([o.hodBy, o.hrBy].filter(Boolean).join(' · ')) + (o.note ? '<div class="cw-hint">' + escH(o.note) + '</div>' : '')]),
+                    'No OT requests yet.');
+            },
+            otForm() {
+                const divs = this.allDivs() ? DIVISIONS : this.myDivs(), div = this.v('ot-div') || divs[0] || '';
+                const list = workers.filter(w => this.active(w) && w.division === div).sort((a, b) => String(a.name).localeCompare(String(b.name)));
+                return this.box('Raise OT before it is worked',
+                    '<div class="mini-form" style="grid-template-columns:repeat(4,1fr)">' +
+                    '<div class="form-group"><label>Division</label><select id="ot-div" onchange="SKX.renderOT()">' + divs.map(d => '<option' + (d === div ? ' selected' : '') + '>' + escH(d) + '</option>').join('') + '</select></div>' +
+                    '<div class="form-group"><label>OT date</label><input type="date" id="ot-date" value="' + this.today() + '"></div>' +
+                    '<div class="form-group"><label>OT hours per worker</label><input type="number" id="ot-hours" min="0.5" step="0.5" value="2"></div>' +
+                    '<div class="form-group"><label>Reason *</label><input id="ot-reason" placeholder="e.g. urgent dispatch for order 1234"></div></div>' +
+                    '<p class="cw-hint">Tick the workers (' + list.length + ' active in ' + escH(div) + '). OT already approved or pending this month is shown, so you can see who is near the limit.</p>' +
+                    '<div style="max-height:320px;overflow:auto;border:1px solid var(--aw-line,#333);padding:6px">' + (list.map(w => { const u = this.used(w.empId, this.today(), ['Approved', 'Pending HOD', 'Pending HR']);
+                        return '<label style="display:block;padding:2px 0"><input type="checkbox" class="ot-pick" value="' + escH(w.empId) + '"> ' + escH(w.name) + ' <span class="cw-hint">' + escH(w.empId) + ' · ' + escH(w.designation || '') + ' · ' + escH(w.contractor || '') + ' · this month ' + u.month + ' h, this quarter ' + u.quarter + ' h</span></label>'; }).join('') || '<p class="cw-hint">No active workers in this division.</p>') + '</div>' +
+                    '<div class="cw-decision"><button type="button" onclick="SKX.raiseOT()">Send for approval</button></div>');
+            },
+            raiseOT() {
+                if (!this.line()) return;
+                const div = this.v('ot-div'), date = this.v('ot-date'), hours = +this.v('ot-hours'), reason = this.v('ot-reason');
+                const picks = Array.from(document.querySelectorAll('.ot-pick:checked')).map(x => x.value);
+                if (!date || !(hours > 0)) { alert('Enter the OT date and hours.'); return; }
+                if (!reason) { alert('Enter the reason for the OT.'); return; }
+                if (!picks.length) { alert('Tick at least one worker.'); return; }
+                const overs = [];
+                picks.forEach((empId, i) => {
+                    const w = workers.find(x => x.empId === empId); if (!w) return;
+                    const over = this.limitCheck(empId, date, hours);
+                    // the HOD is the approver; HR approves what it raises; over-limit OT always needs HR
+                    let status = 'Pending HOD';
+                    if (this.hr()) status = 'Approved'; else if (this.hod()) status = over.length ? 'Pending HR' : 'Approved';
+                    const o = { id: 'OT' + Date.now() + '-' + i, empId, name: w.name, division: div || w.division, contractor: w.contractor || '', date, hours, reason, over,
+                        status, raisedBy: this.me(), raisedRole: currentRole, raisedAt: this.iso() };
+                    if (status === 'Approved') { if (this.hod()) o.hodBy = this.me(); if (this.hr()) o.hrBy = this.me(); o.decidedAt = this.iso(); }
+                    if (this.hod() && status === 'Pending HR') o.hodBy = this.me();
+                    otRequests.push(o); if (over.length) overs.push(w.name);
+                });
+                this.save(this.me() + ' raised OT for ' + picks.length + ' worker(s) on ' + date + ' (' + hours + ' h each)' + (overs.length ? '; over limit: ' + overs.join(', ') : ''));
+                alert(picks.length + ' OT request(s) saved.' + (overs.length ? '\n\nOver the OT limit (needs HR too): ' + overs.join(', ') : ''));
+                this.tab.ot = 'mine'; this.renderOT();
+            },
+            decideOT(id, ok) {
+                const o = otRequests.find(x => x.id === id); if (!o) return;
+                const canHod = this.hod() && o.status === 'Pending HOD' && this.myDivs().includes(o.division), canHr = this.hr() && ['Pending HOD', 'Pending HR'].includes(o.status);
+                if (!canHod && !canHr) return;
+                const note = ok ? '' : (prompt('Reason for rejecting this OT?') || '').trim();
+                if (!ok && !note) return;
+                const over = this.limitCheck(o.empId, o.date, +o.hours || 0, o.id);
+                if (ok && canHod && !canHr) { o.hodBy = this.me(); o.over = over; o.status = over.length ? 'Pending HR' : 'Approved'; }
+                else if (ok) { o.hrBy = this.me(); o.status = 'Approved'; }
+                else { o.status = 'Rejected'; o.note = note; if (canHr) o.hrBy = this.me(); else o.hodBy = this.me(); }
+                o.decidedAt = this.iso();
+                this.save(this.me() + (ok ? ' approved' : ' rejected') + ' OT ' + o.hours + ' h on ' + o.date + ' for ' + o.name + ' (' + o.empId + ')' + (o.status === 'Pending HR' ? ' — over the limit, sent to HR' : '') + (note ? ': ' + note : ''));
+                this.renderOT();
+            },
+            savePolicy() {
+                if (!this.hr()) return;
+                const n = k => Math.max(0, +this.v('otp-' + k) || 0);
+                otPolicy = { day: n('day'), month: n('month'), quarter: n('quarter') };
+                this.save(this.me() + ' set the OT limits: ' + otPolicy.day + ' h a day, ' + otPolicy.month + ' h a month, ' + otPolicy.quarter + ' h a quarter'); this.tab.ot = 'mine'; this.renderOT();
+            },
+            otCompare(period) {
+                const scope = this.scopeWorkers().concat(workers.filter(w => !this.active(w) && (currentRole === 'contractor' ? w.contractor === currentContractorName : this.inScope(w.division))));
+                const ids = new Set(scope.map(w => w.empId));
+                const actual = new Map(); attendanceRecords.filter(a => a.period === period && ids.has(a.empId)).forEach(a => actual.set(a.empId, (actual.get(a.empId) || 0) + (+a.otHrs || 0)));
+                const appr = new Map(); otRequests.filter(o => o.status === 'Approved' && this.periodOf(o.date) === period && ids.has(o.empId)).forEach(o => appr.set(o.empId, (appr.get(o.empId) || 0) + (+o.hours || 0)));
+                const all = new Set([...actual.keys(), ...appr.keys()]);
+                return Array.from(all).map(empId => { const w = workers.find(x => x.empId === empId) || {}, a = Math.round((actual.get(empId) || 0) * 10) / 10, p = appr.get(empId) || 0;
+                    return { w, empId, actual: a, approved: p, unapproved: Math.max(0, Math.round((a - p) * 10) / 10) }; }).sort((x, y) => y.unapproved - x.unapproved);
+            },
+            otCheck() {
+                const period = this.v('ot-period') || CURRENT_PERIOD, rows = this.otCompare(period), bad = rows.filter(r => r.unapproved > 0);
+                const periods = Array.from(new Set(attendanceRecords.map(a => a.period).concat([CURRENT_PERIOD]))).filter(Boolean);
+                return '<div class="mini-form" style="grid-template-columns:repeat(4,1fr)"><div class="form-group"><label>Month</label><select id="ot-period" onchange="SKX.renderOT()">' + periods.map(p => '<option' + (p === period ? ' selected' : '') + '>' + escH(p) + '</option>').join('') + '</select></div></div>' +
+                    '<p class="cw-hint">OT from eSSL compared with the OT approved in the app. <b style="color:#f85149">' + bad.length + '</b> worker(s) worked more OT than approved in ' + escH(period) + ' (' + bad.reduce((s, r) => s + r.unapproved, 0) + ' h). Check these before payroll.</p>' +
+                    this.table(['Worker', 'Division · Contractor', 'OT in eSSL (h)', 'OT approved (h)', 'Not approved (h)'], rows.map(r => [escH(r.w.name || '') + '<div class="cw-hint">' + escH(r.empId) + '</div>', escH(r.w.division || '') + '<div class="cw-hint">' + escH(r.w.contractor || '') + '</div>', r.actual, r.approved, r.unapproved > 0 ? '<b style="color:#f85149">' + r.unapproved + '</b>' : '0']), 'No OT recorded or approved for ' + escH(period) + '.');
+            },
+
+            // ---------------- 3) Skill matrix and yearly assessment ----------------
+            year() { return +(this.v('sk-year') || new Date().getFullYear()); },
+            assessment(empId, year) { return skillAssessments.find(a => a.id === empId + '|' + year) || null; },
+            latest(empId) { return skillAssessments.filter(a => a.empId === empId).sort((a, b) => (b.year - a.year) || (b.at || '').localeCompare(a.at || ''))[0] || null; },
+            renderSkill() {
+                const el = document.getElementById('skx-skill-body'); if (!el) return;
+                const yr = this.year(), list = this.scopeWorkers().sort((a, b) => String(a.division + a.designation + a.name).localeCompare(String(b.division + b.designation + b.name)));
+                const done = list.filter(w => this.assessment(w.empId, yr)), conf = done.filter(w => this.assessment(w.empId, yr).status === 'Confirmed');
+                const years = []; for (let y = new Date().getFullYear(); y >= new Date().getFullYear() - 3; y--) years.push(y);
+                let h = '<p class="cw-hint">Once a year the Supervisor or HOD scores each worker on the competencies of their position (from the JD library), from 1 (learning) to 4 (can teach others), and says whether they are ready for promotion. The HOD confirms it. A promotion in Employee Management shows this assessment before it is approved.</p>' +
+                    '<div class="mini-form" style="grid-template-columns:repeat(4,1fr)"><div class="form-group"><label>Year</label><select id="sk-year" onchange="SKX.renderSkill()">' + years.map(y => '<option' + (y === yr ? ' selected' : '') + '>' + y + '</option>').join('') + '</select></div></div>' +
+                    '<p><b>' + done.length + '</b> of ' + list.length + ' assessed for ' + yr + ' · <b>' + conf.length + '</b> confirmed by the HOD</p>' +
+                    this.tabs('skill', [['list', 'Workers'], ['matrix', 'Skill matrix'], ['ready', 'Ready for promotion']], 'renderSkill') + '<div id="sk-form"></div>';
+                if (this.tab.skill === 'matrix') h += this.matrix(list, yr);
+                else if (this.tab.skill === 'ready') h += this.table(['Worker', 'Position', 'Division', 'Average', 'Assessed by', 'Status'], done.map(w => [w, this.assessment(w.empId, yr)]).filter(([, a]) => a.promotion === 'Ready').map(([w, a]) => [escH(w.name) + '<div class="cw-hint">' + escH(w.empId) + '</div>', escH(w.designation || ''), escH(w.division || ''), '<b>' + a.avg + '</b> / 4', escH(a.by || ''), this.badge(a.status)]), 'Nobody marked ready for promotion in ' + yr + '.');
+                else h += this.table(['Worker', 'Position', 'Division · Contractor', 'Average', 'Promotion', 'Status', ''], list.map(w => { const a = this.assessment(w.empId, yr);
+                    const btns = [];
+                    if (this.line() && (!a || a.status !== 'Confirmed' || this.hr())) btns.push('<button type="button" class="cw-btn-ghost" onclick="SKX.assessForm(\'' + escH(w.empId) + '\')">' + (a ? 'Edit' : 'Assess') + '</button>');
+                    if (a && a.status === 'Submitted' && (this.hr() || (this.hod() && this.myDivs().includes(w.division)))) btns.push('<button type="button" onclick="SKX.confirmA(\'' + escH(a.id) + '\')">Confirm</button>');
+                    return [escH(w.name) + '<div class="cw-hint">' + escH(w.empId) + '</div>', escH(w.designation || '') + (this.jdFor(w.designation) ? '' : '<div class="cw-hint">no JD: general list</div>'), escH(w.division || '') + '<div class="cw-hint">' + escH(w.contractor || '') + '</div>',
+                        a ? '<b>' + a.avg + '</b> / 4' : '—', a ? escH(a.promotion || '') : '—', a ? this.badge(a.status) + '<div class="cw-hint">' + escH(a.by || '') + '</div>' : '<span class="cw-hint">Not done</span>', btns.join(' ')]; }), 'No active workers in your scope.');
+                el.innerHTML = h;
+            },
+            matrix(list, yr) {
+                const groups = {}; list.forEach(w => { const k = w.designation || '(no position)'; (groups[k] = groups[k] || []).push(w); });
+                const cell = s => s ? '<span style="display:inline-block;min-width:22px;text-align:center;padding:1px 4px;border-radius:3px;color:#fff;background:' + ['', '#8b5a2b', '#a68558', '#3d6a9c', '#2e8b62'][s] + '">' + s + '</span>' : '<span class="cw-hint">·</span>';
+                return '<p class="cw-hint">Scores: 1 learning · 2 can do with help · 3 can do alone · 4 can teach others.</p>' + Object.keys(groups).sort().map(pos => { const comp = this.competencies(pos);
+                    return '<div class="section-header">' + escH(pos) + ' (' + groups[pos].length + ')</div>' + this.table(['Worker'].concat(comp.map(escH), ['Average']), groups[pos].map(w => { const a = this.assessment(w.empId, yr), sc = (a && a.scores) || {};
+                        return [escH(w.name) + '<div class="cw-hint">' + escH(w.empId) + '</div>'].concat(comp.map(c => cell(+sc[c] || 0)), [a ? '<b>' + a.avg + '</b>' : '—']); })); }).join('');
+            },
+            assessForm(empId) {
+                const w = workers.find(x => x.empId === empId), box = document.getElementById('sk-form'); if (!w || !box || !this.line()) return;
+                const yr = this.year(), a = this.assessment(empId, yr) || {}, comp = this.competencies(w.designation), sc = a.scores || {};
+                box.innerHTML = this.box('Assessment ' + yr + ': ' + escH(w.name) + ' (' + escH(w.empId) + ') · ' + escH(w.designation || ''),
+                    '<div class="mini-form" style="grid-template-columns:repeat(3,1fr)">' + comp.map((c, i) => '<div class="form-group"><label>' + escH(c) + '</label><select id="sk-s' + i + '">' + this.LEVELS.map((l, k) => '<option value="' + k + '"' + (+sc[c] === k ? ' selected' : '') + '>' + (l || '— choose —') + '</option>').join('') + '</select></div>').join('') +
+                    '<div class="form-group"><label>Ready for promotion?</label><select id="sk-promo">' + ['Not yet', 'Ready', 'Not applicable'].map(p => '<option' + (a.promotion === p ? ' selected' : '') + '>' + p + '</option>').join('') + '</select></div>' +
+                    '<div class="form-group"><label>Strengths</label><input id="sk-str" value="' + escH(a.strengths || '') + '"></div>' +
+                    '<div class="form-group"><label>To develop / training needed</label><input id="sk-dev" value="' + escH(a.develop || '') + '"></div></div>' +
+                    '<div class="cw-decision"><button type="button" onclick="SKX.saveA(\'' + escH(empId) + '\')">Save assessment</button><button type="button" class="cw-btn-ghost" onclick="document.getElementById(\'sk-form\').innerHTML=\'\'">Cancel</button></div>', 'var(--aw-gold)');
+                box.scrollIntoView({ behavior: 'smooth', block: 'start' });
+            },
+            saveA(empId) {
+                const w = workers.find(x => x.empId === empId); if (!w || !this.line()) return;
+                const yr = this.year(), comp = this.competencies(w.designation), scores = {};
+                for (let i = 0; i < comp.length; i++) { const s = +this.v('sk-s' + i); if (!s) { alert('Score every competency (' + comp[i] + ').'); return; } scores[comp[i]] = s; }
+                const avg = Math.round(Object.values(scores).reduce((x, y) => x + y, 0) / comp.length * 10) / 10;
+                const id = empId + '|' + yr, prev = this.assessment(empId, yr);
+                if (prev && prev.status === 'Confirmed' && !this.hr()) { alert('This assessment is already confirmed. Ask HR to reopen it.'); return; }
+                const rec = { id, empId, name: w.name, division: w.division, contractor: w.contractor || '', position: w.designation || '', year: yr, scores, avg,
+                    promotion: this.v('sk-promo'), strengths: this.v('sk-str'), develop: this.v('sk-dev'), by: this.me(), byRole: currentRole, at: this.iso(),
+                    status: this.sup() ? 'Submitted' : 'Confirmed' };
+                if (rec.status === 'Confirmed') { rec.confirmedBy = this.me(); rec.confirmedAt = this.iso(); }
+                skillAssessments = skillAssessments.filter(x => x.id !== id).concat([rec]);
+                this.save(this.me() + ' assessed ' + w.name + ' (' + empId + ') for ' + yr + ': average ' + avg + '/4, promotion ' + rec.promotion + (rec.status === 'Submitted' ? ' — sent to the HOD to confirm' : ''));
+                this.renderSkill();
+            },
+            confirmA(id) {
+                const a = skillAssessments.find(x => x.id === id); if (!a || a.status !== 'Submitted') return;
+                if (!(this.hr() || (this.hod() && this.myDivs().includes(a.division)))) return;
+                a.status = 'Confirmed'; a.confirmedBy = this.me(); a.confirmedAt = this.iso();
+                this.save(this.me() + ' confirmed the ' + a.year + ' skill assessment of ' + a.name + ' (' + a.empId + ')'); this.renderSkill();
+            },
+            promoNote(w) {
+                const a = this.latest(w.empId);
+                if (!a) return '<div class="note" style="margin:8px 0">Skill assessment: <b>none on record</b> for ' + escH(w.name) + '. Check the skill matrix before approving a promotion.</div>';
+                const old = a.year < new Date().getFullYear() - 1;
+                return '<div class="cw-panel" style="margin:8px 0;border-left:3px solid ' + (a.promotion === 'Ready' && !old ? '#3fb950' : '#e3b341') + '"><b>Skill assessment ' + a.year + '</b> (' + escH(a.status) + ', by ' + escH(a.by || '') + '): average <b>' + a.avg + '/4</b>, promotion <b>' + escH(a.promotion || '') + '</b>' +
+                    (old ? ' · <span style="color:#e3b341">more than a year old</span>' : '') + '<div class="cw-hint">' + Object.entries(a.scores || {}).map(([k, s]) => escH(k) + ' ' + s).join(' · ') + (a.develop ? ' · To develop: ' + escH(a.develop) : '') + '</div></div>';
+            },
+
+            // ---------------- 4) One-click HR report pack ----------------
+            renderRep() {
+                const el = document.getElementById('skx-rep-body'); if (!el) return;
+                const periods = Array.from(new Set([CURRENT_PERIOD].concat(attendanceRecords.map(a => a.period), payrollRuns.map(p => p.period)))).filter(Boolean);
+                const act = workers.filter(w => this.active(w)), byDiv = {};
+                act.forEach(w => { byDiv[w.division || '—'] = (byDiv[w.division || '—'] || 0) + 1; });
+                el.innerHTML = '<p class="cw-hint">All the regular HR reports in one Excel file, straight from the app\'s data — no Google Sheets to update by hand.' + (this.hr() ? '' : ' Pay and statutory sheets are for HR only.') + '</p>' +
+                    '<div class="mini-form" style="grid-template-columns:repeat(4,1fr)"><div class="form-group"><label>Month</label><select id="rep-period">' + periods.map(p => '<option' + (p === CURRENT_PERIOD ? ' selected' : '') + '>' + escH(p) + '</option>').join('') + '</select></div></div>' +
+                    '<div class="cw-decision"><button type="button" onclick="SKX.pack()">Download HR report pack (Excel)</button></div>' +
+                    '<p class="cw-hint">Sheets: Summary · Headcount by division and contractor · Joining and exits · Attendance · OT approved vs actual · Leave · Skill assessments · PPE issued' + (this.hr() ? ' · Payroll and statutory (PF, ESI, PT)' : '') + '.</p>' +
+                    '<div class="section-header">Active headcount now: ' + act.length + '</div>' + this.table(['Division', 'Active workers'], Object.entries(byDiv).sort().map(([d, n]) => [escH(d), n]));
+            },
+            async pack() {
+                if (!(currentRole === 'hr_admin' || this.gm())) return;
+                const period = this.v('rep-period') || CURRENT_PERIOD, full = currentRole === 'hr_admin';
+                await RECRUIT.loadScript(XIMP.LIB);
+                const [mName, yStr] = period.split(' '), m = MONTHS.indexOf(mName), y = +yStr;
+                const inMonth = d => { if (!d) return false; const x = new Date(String(d).slice(0, 10) + 'T00:00:00'); return !isNaN(x) && x.getMonth() === m && x.getFullYear() === y; };
+                const wb = XLSX.utils.book_new(), add = (name, h, r) => { const ws = XLSX.utils.aoa_to_sheet([h].concat(r)); ws['!cols'] = h.map(x => ({ wch: Math.min(40, Math.max(10, String(x).length + 2)) })); XLSX.utils.book_append_sheet(wb, ws, name.slice(0, 31)); };
+                const act = workers.filter(w => this.active(w)), wk = id => workers.find(w => w.empId === id) || {};
+                const joins = workers.filter(w => inMonth(w.doj)), exits = workers.filter(w => inMonth((w.separation && w.separation.lwd) || w.lwd));
+                const att = attendanceRecords.filter(a => a.period === period), ot = this.otCompare(period);
+                const leave = leaveRequests.filter(l => inMonth(l.from) || inMonth(l.to));
+                const pay = payrollRuns.filter(p => p.period === period);
+                const ppe = ppeRequests.flatMap(p => (p.issues || []).filter(i => inMonth(i.date)).map(i => [i.date, p.empId || '', p.name || (wk(p.empId).name || ''), p.division || '', p.contractor || '', i.item, i.qty, i.by || '']));
+                const yr = y || new Date().getFullYear(), sk = skillAssessments.filter(a => a.year === yr);
+                add('Summary', ['Item', 'Value'], [['Report month', period], ['Prepared on', this.today()], ['Prepared by', this.me()], ['Active workers', act.length], ['Joined this month', joins.length], ['Left this month', exits.length],
+                    ['Workers with attendance', att.length], ['OT in eSSL (h)', ot.reduce((s, r) => s + r.actual, 0)], ['OT approved (h)', ot.reduce((s, r) => s + r.approved, 0)], ['OT not approved (h)', ot.reduce((s, r) => s + r.unapproved, 0)],
+                    ['Leave requests', leave.length], ['Skill assessments ' + yr, sk.length + ' of ' + act.length], ['Ready for promotion ' + yr, sk.filter(a => a.promotion === 'Ready').length]].concat(full ? [['Payroll rows', pay.length], ['Net pay total', pay.reduce((s, p) => s + (+p.net || 0), 0)]] : []));
+                const divs = Array.from(new Set(act.map(w => w.division || '—'))).sort(), cons = Array.from(new Set(act.map(w => w.contractor || '—'))).sort();
+                add('Headcount', ['Division'].concat(cons, ['Total']), divs.map(d => [d].concat(cons.map(c => act.filter(w => (w.division || '—') === d && (w.contractor || '—') === c).length), [act.filter(w => (w.division || '—') === d).length])).concat([['Total'].concat(cons.map(c => act.filter(w => (w.contractor || '—') === c).length), [act.length])]));
+                add('Joining and exits', ['Type', 'Emp ID', 'Name', 'Division', 'Contractor', 'Position', 'Date', 'Reason / status'], joins.map(w => ['Joined', w.empId, w.name, w.division, w.contractor, w.designation, w.doj, w.status || 'Active']).concat(exits.map(w => ['Left', w.empId, w.name, w.division, w.contractor, w.designation, (w.separation && w.separation.lwd) || w.lwd, (w.separation && w.separation.reason) || w.exitReason || w.status])));
+                add('Attendance', ['Emp ID', 'Name', 'Division', 'Contractor', 'Present days', 'Absent days', 'Late days', 'Half days', 'OT hours'], att.map(a => { const w = wk(a.empId); return [a.empId, w.name || '', w.division || '', w.contractor || '', a.presentDays, a.absentDays || '', a.lateDays || '', a.halfDays || '', a.otHrs || 0]; }));
+                add('OT approved vs actual', ['Emp ID', 'Name', 'Division', 'Contractor', 'OT in eSSL (h)', 'OT approved (h)', 'Not approved (h)'], ot.map(r => [r.empId, r.w.name || '', r.w.division || '', r.w.contractor || '', r.actual, r.approved, r.unapproved]));
+                add('OT requests', ['Date', 'Emp ID', 'Name', 'Division', 'Contractor', 'Hours', 'Reason', 'Over limit', 'Status', 'Raised by', 'HOD', 'HR'], otRequests.filter(o => inMonth(o.date)).map(o => [o.date, o.empId, o.name, o.division, o.contractor, o.hours, o.reason, (o.over || []).join('; '), o.status, o.raisedBy, o.hodBy || '', o.hrBy || '']));
+                add('Leave', ['Emp ID', 'Name', 'Type', 'From', 'To', 'Days', 'Status', 'Reason'], leave.map(l => [l.empId, wk(l.empId).name || l.name || '', l.type, l.from, l.to, l.days, l.status, l.reason || '']));
+                add('Skill assessments ' + yr, ['Emp ID', 'Name', 'Position', 'Division', 'Average (of 4)', 'Promotion', 'Status', 'Assessed by', 'Scores', 'To develop'], sk.map(a => [a.empId, a.name, a.position, a.division, a.avg, a.promotion, a.status, a.by, Object.entries(a.scores || {}).map(([k, s]) => k + ' ' + s).join('; '), a.develop || '']));
+                add('PPE issued', ['Date', 'Emp ID', 'Name', 'Division', 'Contractor', 'Item', 'Qty', 'Issued by'], ppe);
+                if (full) add('Payroll and statutory', ['Emp ID', 'Name', 'Contractor', 'Paid days', 'OT hours', 'Gross', 'PF (employee)', 'ESI (employee)', 'PT', 'Net', 'PF (employer)', 'ESI (employer)', 'Status'], pay.map(p => [p.empId, p.name, p.contractor, p.presentDays, p.otHrs, p.gross, p.pf, p.esi, p.pt, p.net, p.pfEr, p.esiEr, p.status]));
+                XLSX.writeFile(wb, 'HR Report Pack ' + period + '.xlsx');
+                addAudit(this.me() + ' downloaded the HR report pack for ' + period + (full ? '' : ' (without pay sheets)'));
+            },
+
+            // ---------------- notices on the dashboard ----------------
+            notices() {
+                const out = [];
+                if (this.hod()) { const n = otRequests.filter(o => o.status === 'Pending HOD' && this.myDivs().includes(o.division)).length; if (n) out.push({ lvl: 'amber', text: n + ' OT request(s) waiting for your approval', fn: "PIPE.go('skx-ot')" }); }
+                if (this.hr()) {
+                    const n = otRequests.filter(o => o.status === 'Pending HR').length; if (n) out.push({ lvl: 'red', text: n + ' OT request(s) over the OT limit waiting for HR', fn: "PIPE.go('skx-ot')" });
+                    const bad = this.otCompare(CURRENT_PERIOD).filter(r => r.unapproved > 0); if (bad.length) out.push({ lvl: 'amber', text: bad.length + ' worker(s) have eSSL OT above the approved OT in ' + CURRENT_PERIOD + ' — check before payroll', fn: "SKX.tab.ot='check';PIPE.go('skx-ot')" });
+                }
+                if (this.hod()) { const n = skillAssessments.filter(a => a.status === 'Submitted' && this.myDivs().includes(a.division)).length; if (n) out.push({ lvl: 'amber', text: n + ' skill assessment(s) waiting for you to confirm', fn: "PIPE.go('skx-skill')" }); }
+                return out;
+            }
+        };
+
+        (function () {
+            // menu entries and pages (added next to the existing ones)
+            const ul = document.querySelector('nav ul'), main = document.querySelector('main');
+            const pages = [['skx-ot', 'OT Approval', 'hr_admin,gm_production,production_manager,supervisor,contractor'], ['skx-skill', 'Skill Matrix &amp; Assessment', 'hr_admin,gm_production,production_manager,supervisor'],
+                ['skx-jd', 'JD &amp; Competency Library', 'hr_admin,gm_production,production_manager,supervisor'], ['skx-rep', 'HR Report Pack', 'hr_admin,gm_production']];
+            pages.forEach(([id, label, roles]) => {
+                if (ul && !document.querySelector('a[href="#' + id + '"]')) { const li = document.createElement('li'); li.dataset.roles = roles; li.innerHTML = '<a href="#' + id + '" class="nav-link" onclick="switchTab(\'' + id + '\')">' + label + '</a>'; ul.appendChild(li); }
+                if (main && !document.getElementById(id)) { const d = document.createElement('div'); d.id = id; d.className = 'tab-content'; d.innerHTML = '<h2>' + label + '</h2><div id="' + id + '-body"></div>'; main.appendChild(d); }
+            });
+            const R = { 'skx-ot': 'renderOT', 'skx-skill': 'renderSkill', 'skx-jd': 'renderJD', 'skx-rep': 'renderRep' };
+            const st = switchTab; switchTab = function (id) { st.apply(this, arguments); if (R[id]) try { SKX[R[id]](); } catch (e) { console.warn(e); } };
+            const rr = SYNC.rerender.bind(SYNC);
+            SYNC.rerender = function () { rr(); Object.entries(R).forEach(([id, fn]) => { const t = document.getElementById(id); if (t && t.classList.contains('active')) try { SKX[fn](); } catch (e) { } }); };
+
+            // the AI CV match reads the full JD for the position
+            const ask = AIX.ask.bind(AIX);
+            AIX.ask = function (task, input, docIds) {
+                if (task === 'cv_match' && input && input.requisition) { try { input = Object.assign({}, input, { requisition: SKX.jdInput(input.requisition) }); } catch (e) { } }
+                return ask(task, input, docIds);
+            };
+
+            // a promotion shows the latest skill assessment first
+            const ta = HRM.t_actions.bind(HRM);
+            HRM.t_actions = function (w) { let note = ''; try { note = SKX.promoNote(w); } catch (e) { } return note + ta(w); };
+
+            // OT and assessment notices
+            const nl = NOTIF.list.bind(NOTIF);
+            NOTIF.list = function () { const out = nl(); try { SKX.notices().forEach(e => e.lvl === 'red' ? out.unshift(e) : out.push(e)); } catch (e) { } return out; };
+        })();
+
         fetch('/whoami', { cache: 'no-store', credentials: 'same-origin' })
             .then(r => r.ok ? r.json() : Promise.reject(r.status))
             .then(async me => {

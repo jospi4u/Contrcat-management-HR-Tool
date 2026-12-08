@@ -101,7 +101,7 @@ const AI_TASKS = {
     schema: S({ docType: STR, number: STR, party: STR, startDate: STR, expiryDate: STR, maxWorkers: STR, confidence: LEVEL, notes: STR }) },
   // 3. CV against the requisition
   cv_match: { roles: HR, effort: 'low', max: 3000, files: true,
-    system: 'Compare the attached CV with the requisition. Score 0-100 how well the candidate fits the position, skill level, experience and qualification asked for. List concrete strengths and gaps, and questions for the interview. Do not judge on age, gender, religion, caste, region or other personal traits.',
+    system: 'Compare the attached CV with the requisition. Score 0-100 how well the candidate fits the position, skill level, experience and qualification asked for. If the requisition includes a job description, must-have requirements and competencies, check every must-have one by one: name each must-have the CV does not show in the gaps, and do not rate the fit "strong" while a must-have is missing. List concrete strengths and gaps, and questions for the interview. Do not judge on age, gender, religion, caste, region or other personal traits.',
     schema: S({ score: NUM, fit: { type: 'string', enum: ['strong', 'possible', 'weak'] }, strengths: ARR(STR), gaps: ARR(STR), questions: ARR(STR), summary: STR }) },
   // 4. onboarding: are the name, date of birth and Aadhaar last 4 the same on every document?
   doc_crosscheck: { roles: HR, effort: 'low', max: 3000, files: true,
