@@ -6,13 +6,13 @@
 <meta name="robots" content="noindex">
 <title>Admin Portal · Aristo Contract Manpower</title>
 <link rel="manifest" href="/manifest.webmanifest">
-<meta name="theme-color" content="#080807">
+<meta name="theme-color" content="#000000">
 <link rel="icon" href="/icons/icon-192.png">
 <link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=DM+Sans:opsz,wght@9..40,400;9..40,500;9..40,600&family=Playfair+Display:ital,wght@0,500;0,700;1,500&display=swap">
 <style>
-:root{color-scheme:dark;--bg:#1a1917;--side:#131512;--card:#24221f;--hover:#2c2925;--black:#080807;--ink:#fff;--cream:#f5f0e8;--muted:#a39d94;
-  --gold:#c4a882;--gold-hover:#d4bc9a;--gold-line:rgba(196,168,130,.6);--gold-tint:rgba(196,168,130,.1);--line:rgba(255,255,255,.1);--line2:rgba(255,255,255,.16);
+:root{color-scheme:dark;--bg:#0c0f0d;--side:#080a09;--card:#151a17;--hover:#1d241f;--black:#000000;--ink:#fff;--cream:#eef6f0;--muted:#9aa69f;
+  --gold:#2bb673;--gold-hover:#4fd08f;--gold-line:rgba(43,182,115,.6);--gold-tint:rgba(43,182,115,.1);--line:rgba(255,255,255,.1);--line2:rgba(255,255,255,.16);
   --green:#3fbf7f;--danger:#ef5f64;--warn:#e8b04a;--display:"Playfair Display",Georgia,serif;--sans:"DM Sans",system-ui,sans-serif}
 *{box-sizing:border-box}
 body{margin:0;background:var(--bg);color:var(--cream);font:13px/1.55 var(--sans)}
@@ -77,7 +77,7 @@ input:focus,select:focus{border-color:var(--gold);outline:none}
 .adopt-body{display:grid;grid-template-columns:minmax(0,1.6fr) minmax(240px,1fr);gap:22px;align-items:start}
 .funnel-viz{display:flex;flex-direction:column;align-items:center;gap:6px;padding:8px 0}
 .f-step{position:relative;display:flex;align-items:center;justify-content:space-between;gap:10px;min-height:58px;padding:8px 18px;
-  background:linear-gradient(180deg,#2e2b27,#24221f);border:1px solid var(--line2);border-radius:6px;transition:width .6s cubic-bezier(.2,.8,.2,1);min-width:240px;max-width:100%}
+  background:linear-gradient(180deg,#2e2b27,#151a17);border:1px solid var(--line2);border-radius:6px;transition:width .6s cubic-bezier(.2,.8,.2,1);min-width:240px;max-width:100%}
 .f-step .f-label{display:flex;flex-direction:column;line-height:1.25}
 .f-step .f-name{color:var(--ink);font-weight:600;font-size:13px}
 .f-step .f-hint{color:var(--muted);font-size:11px}
@@ -86,7 +86,7 @@ input:focus,select:focus{border-color:var(--gold);outline:none}
 .f-step .f-num span{display:block;color:var(--muted);font-size:11px}
 .f-conv{font-size:10.5px;color:var(--muted);letter-spacing:.4px}
 .f-conv b{color:var(--cream);font-weight:500}
-.f-step.aha{background:linear-gradient(180deg,rgba(196,168,130,.32),rgba(196,168,130,.14));border-color:var(--gold);box-shadow:0 0 0 1px rgba(196,168,130,.25),0 0 28px rgba(196,168,130,.28)}
+.f-step.aha{background:linear-gradient(180deg,rgba(43,182,115,.32),rgba(43,182,115,.14));border-color:var(--gold);box-shadow:0 0 0 1px rgba(43,182,115,.25),0 0 28px rgba(43,182,115,.28)}
 .f-step.aha .f-name{color:var(--gold-hover)}
 .f-step.aha .f-num b{color:var(--gold-hover)}
 .f-step.aha::before{content:"✦";position:absolute;left:-22px;top:50%;transform:translateY(-50%);color:var(--gold);font-size:16px;animation:twinkle 2.4s ease-in-out infinite}
