@@ -1257,7 +1257,7 @@
                 <div class="cw-filter" id="cand-filter"></div>
                 <div class="table-wrapper">
                     <table>
-                        <thead><tr><th>Candidate</th><th>Age / Gender</th><th>Mobile</th><th>Qualification</th><th>Experience</th><th>Documents</th><th>Contractor</th><th>For Requisition</th><th>Status</th><th id="cand-actions-col">Action</th></tr></thead>
+                        <thead><tr><th>Candidate</th><th>Age / Gender</th><th>Mobile</th><th>Qualification</th><th>Experience</th><th>Documents</th><th>Contractor</th><th>For Requisition</th><th>Division</th><th>Pending</th><th>Status</th><th id="cand-actions-col">Action</th></tr></thead>
                         <tbody id="candidates-body"></tbody>
                     </table>
                 </div>
@@ -3871,7 +3871,7 @@
                     .map(([k, l]) => '<button type="button" class="' + (this.filter === k ? 'on' : '') + '" onclick="RECRUIT.setFilter(\'' + k + '\')">' + l + ' (' + counts[k] + ')</button>').join('');
                 const list = this.filter === 'action' ? all.filter(c => this.needsMe(c)) : this.filter === 'selected' ? all.filter(c => c.status === CAND.SELECTED) : all;
                 tbody.innerHTML = '';
-                if (!list.length) { tbody.innerHTML = '<tr><td colspan="10">' + (this.filter === 'action' ? 'Nothing waiting for you.' : 'No candidates yet.') + '</td></tr>'; return; }
+                if (!list.length) { tbody.innerHTML = '<tr><td colspan="12">' + (this.filter === 'action' ? 'Nothing waiting for you.' : 'No candidates yet.') + '</td></tr>'; return; }
                 list.forEach(c => {
                     const req = requisitions.find(r => r.id === c.requisitionId);
                     let action = '<button type="button" class="action-btn cw-btn-ghost" onclick="RECRUIT.detail(\'' + c.id + '\')">View</button>';
@@ -3882,10 +3882,19 @@
                     const st = c.status === CAND.SELECTED && c.workerEmpId ? statusBadge('Selected') + '<div style="font-size:10px;color:var(--aw-muted);margin-top:3px">Profile ' + escH(c.workerEmpId) + '</div>' : statusBadge(c.status || CAND.SUBMITTED);
                     tbody.innerHTML += '<tr><td class="text-left">' + escH(c.name) + '</td><td>' + escH([c.age, c.gender].filter(Boolean).join(' / ') || '-') + '</td><td>' + escH(c.mobile) +
                         '</td><td>' + escH(c.education || '-') + '</td><td>' + escH(c.experience !== '' && c.experience != null ? c.experience + ' yrs' : '-') + '</td><td>' + this.docButtons(c) +
-                        '</td><td>' + escH(c.contractor) + '</td><td>' + escH(req ? req.position + ' (' + req.division + ')' : c.requisitionId) + '</td><td>' + st + '</td><td>' + action + '</td></tr>';
+                        '</td><td>' + escH(c.contractor) + '</td><td>' + escH(req ? req.position + ' (' + req.division + ')' : c.requisitionId) + '</td><td>' + escH(c.division || (req && req.division) || '-') + '</td><td>' + RECRUIT.pendingCell(c) + '</td><td>' + st + '</td><td>' + action + '</td></tr>';
                 });
             },
             resubmit(id) { const c = candidates.find(x => x.id === id); if (c) this.open(c.requisitionId, c); },
+            // days at the current step (max 2 working days, then a red flag) and who has it now
+            pendingCell(c) {
+                try {
+                    const who = PIPE.owner(c); if (!who) return '<span style="color:var(--aw-muted)">-</span>';
+                    const n = PIPE.wdays(PIPE.stageSince(c)), since = PIPE.stageSince(c);
+                    const b = n > 2 ? '<span class="badge badge-danger">RED FLAG · ' + n + ' days</span>' : n === 2 ? '<span class="badge badge-pending">2 days · due today</span>' : '<span class="badge badge-neutral">' + (n ? n + ' day · 1 left' : 'today · 2 days left') + '</span>';
+                    return b + '<div style="font-size:10px;color:var(--aw-muted);margin-top:3px">with ' + escH(who) + (since ? ' since ' + escH(SOC.nice(String(since).slice(0, 10))) : '') + '</div>';
+                } catch (e) { return '-'; }
+            },
 
             /* ---------- details + decisions ---------- */
             detail(id) {
@@ -9178,6 +9187,12 @@
             const st = switchTab; switchTab = function (t) { st.apply(this, arguments); if (t === id) try { TRACK.render(); } catch (e) { console.warn(e); } };
             const rr = SYNC.rerender.bind(SYNC);
             SYNC.rerender = function () { rr(); const t = document.getElementById(id); if (t && t.classList.contains('active')) try { TRACK.render(); } catch (e) { } };
+            // candidates waiting more than 2 working days at a step: the reminder says RED FLAG
+            const nl = NOTIF.list.bind(NOTIF);
+            NOTIF.list = function () { const out = nl(); out.forEach(e => {
+                const m = /PIPE\.openCand\('([^']+)'\)/.exec(e.fn || ''), c = m && candidates.find(x => x.id === m[1]);
+                if (e.lvl === 'red' && c && !/^RED FLAG|24 hours/.test(e.text) && PIPE.owner(c) && PIPE.wdays(PIPE.stageSince(c)) > 2) e.text = 'RED FLAG (over 2 working days): ' + e.text;
+            }); return out; };
         })();
         fetch('/whoami', { cache: 'no-store', credentials: 'same-origin' })
             .then(r => r.ok ? r.json() : Promise.reject(r.status))
