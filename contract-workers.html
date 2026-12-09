@@ -9027,6 +9027,158 @@
             NOTIF.list = function () { const out = nl(); try { SKX.notices().forEach(e => e.lvl === 'red' ? out.unshift(e) : out.push(e)); } catch (e) { } return out; };
         })();
 
+
+        /* ---------- My Activities: what is pending with me, what I forwarded, what I completed (read-only view over the existing workflows) ---------- */
+        var TRACK = {
+            tab: 'pending', type: '', q: '',
+            TYPES: ['Candidate', 'Requisition', 'OT request', 'Skill assessment', 'PPE request', 'Exit clearance', 'Ticket'],
+            name() { return PIPE.meName(); },
+            isMe(by) { const n = this.name(); by = String(by || ''); if (!by) return false; if (currentRole === 'contractor' && currentContractorName && cw_normJs(by) === cw_normJs(currentContractorName)) return true; return !!n && (by === n || by.indexOf(n + ' (') === 0); },
+            ts(v) { if (!v) return 0; const t = Date.parse(v); return isNaN(t) ? 0 : t; },
+            nice(v) { const t = this.ts(v); return t ? SOC.nice(new Date(t).toISOString()) : escH(String(v || '')); },
+            days(v) { const t = this.ts(v); return t ? Math.max(0, Math.round((Date.now() - t) / 864e5)) : null; },
+            last(list) { return (list || []).slice().sort((a, b) => this.ts(a.at) - this.ts(b.at)).pop() || null; },
+            divs() { return String((signedInUser && signedInUser.division) || currentDivision || '').split('|').map(s => s.trim()).filter(Boolean); },
+            inDiv(d) { return this.divs().includes(d); },
+            hr() { return currentRole === 'hr_admin'; },
+            line() { return currentRole === 'supervisor' || currentRole === 'production_manager'; },
+            ownC(x) { return currentRole === 'contractor' && cw_normJs(x.contractor) === cw_normJs(currentContractorName); },
+
+            // one row per record: { type, id, title, sub, status, withWhom, pending, closed, mine: [{what, at}], since, open, note }
+            items() {
+                const out = [], T = this, r = currentRole, safe = f => { try { f(); } catch (e) { console.warn('TRACK', e); } };
+                // candidates (recruitment pipeline)
+                safe(() => (candidates || []).forEach(c => {
+                    const acts = (c.history || []).filter(h => T.isMe(h.by)).map(h => ({ what: h.what, at: h.iso || h.at }));
+                    const own = T.ownC(c);
+                    const owner = PIPE.owner(c), pending = !!PIPE.mine(c);
+                    if (!pending && !acts.length && !own) return;
+                    const si = c.supInterview || {};
+                    let note = '';
+                    if (si.result) note = 'Supervisor evaluation <b>done</b>: ' + escH(si.result) + (si.grade ? ', grade ' + escH(si.grade) : '') + (si.by ? ' · ' + escH(si.by) : '') + (si.date ? ' · ' + SOC.nice(si.date) : '');
+                    else if (c.status === ST.SUP || c.status === ST.HOLD) note = 'Supervisor evaluation <b>pending</b>' + (si.scheduled ? ' — interview set for ' + SOC.nice(si.scheduled) + (si.time ? ' ' + escH(si.time) : '') : ' — interview date not confirmed yet') + (c.status === ST.HOLD ? ' (on hold)' : '');
+                    out.push({ type: 'Candidate', id: c.id, title: c.name + ' (' + c.id + ')', sub: [c.position, c.division, c.contractor].filter(Boolean).join(' · '), status: c.status,
+                        withWhom: owner, pending, closed: !owner, mine: acts, since: c.stageAt || (c.history && c.history.length ? (c.history[c.history.length - 1].iso || '') : ''),
+                        wdays: PIPE.wdays(PIPE.stageSince(c)), open: "PIPE.openCand('" + c.id + "')", note, forwardedToSup: (c.history || []).some(h => T.isMe(h.by) && /Supervisor/i.test(h.what || '')) });
+                }));
+                // requisitions
+                safe(() => (requisitions || []).forEach(q => {
+                    const trail = REQREVIEW.trail(q), acts = trail.filter(a => T.isMe(a.by)).map(a => ({ what: a.stage === 'Raised' ? 'Raised the requisition' : a.stage + ': ' + a.decision, at: a.at || q.date }));
+                    let pending = REQREVIEW.canDecide(q) || (T.hr() && q.status === 'Pending HR Approval');
+                    if (r === 'contractor') { const a = (PIPE.assignments() || []).find(x => x.r && x.r.id === q.id); if (a) { pending = a.flag !== 'submitted'; if (!pending) acts.push({ what: 'Candidates submitted', at: '' }); } }
+                    if (!pending && !acts.length) return;
+                    const closed = ['Approved', 'Rejected'].includes(q.status) && !(r === 'contractor' && pending);
+                    out.push({ type: 'Requisition', id: q.id, title: q.id + ' · ' + (q.position || '') + ' ×' + (q.count || ''), sub: [q.division, q.type].filter(Boolean).join(' · '), status: q.status,
+                        withWhom: closed ? (q.status === 'Approved' ? 'Contractor(s) recruiting' : '') : REQREVIEW.nextStage(q), pending, closed, mine: acts, since: q.date,
+                        open: "PIPE.go('requisition-tracker');setTimeout(function(){REQREVIEW.open('" + q.id + "')},80)" });
+                }));
+                // OT requests
+                safe(() => (otRequests || []).forEach(o => {
+                    const acts = [];
+                    if (T.isMe(o.raisedBy)) acts.push({ what: 'Raised OT ' + o.hours + ' h for ' + o.date, at: o.raisedAt });
+                    if (T.isMe(o.hodBy)) acts.push({ what: 'HOD: ' + (o.status === 'Rejected' && !o.hrBy ? 'rejected' : 'approved'), at: o.decidedAt });
+                    if (T.isMe(o.hrBy) && o.hrBy !== o.raisedBy) acts.push({ what: 'HR: ' + (o.status === 'Rejected' ? 'rejected' : 'approved'), at: o.decidedAt });
+                    const pending = (SKX.hod() && o.status === 'Pending HOD' && T.inDiv(o.division)) || (SKX.hr() && o.status === 'Pending HR');
+                    if (!pending && !acts.length) return;
+                    const closed = !/^Pending/.test(o.status);
+                    out.push({ type: 'OT request', id: o.id, title: o.name + ' (' + o.empId + ') · ' + o.hours + ' h on ' + SOC.nice(o.date), sub: [o.division, o.reason].filter(Boolean).join(' · '), status: o.status,
+                        withWhom: o.status === 'Pending HOD' ? 'HOD (Production Manager)' : o.status === 'Pending HR' ? 'HR (over the OT limit)' : '', pending, closed, mine: acts, since: o.decidedAt || o.raisedAt, open: "PIPE.go('skx-ot')" });
+                }));
+                // skill assessments
+                safe(() => (skillAssessments || []).forEach(a => {
+                    const acts = [];
+                    if (T.isMe(a.by)) acts.push({ what: 'Assessed (' + a.year + ', avg ' + a.avg + '/4)', at: a.at });
+                    if (T.isMe(a.confirmedBy) && a.confirmedBy !== a.by) acts.push({ what: 'Confirmed the assessment', at: a.confirmedAt });
+                    const pending = a.status === 'Submitted' && SKX.hod() && T.inDiv(a.division);
+                    if (!pending && !acts.length) return;
+                    out.push({ type: 'Skill assessment', id: a.id, title: a.name + ' (' + a.empId + ') · ' + a.year, sub: [a.position, a.division, 'promotion: ' + (a.promotion || '-')].filter(Boolean).join(' · '), status: a.status,
+                        withWhom: a.status === 'Submitted' ? 'HOD (to confirm)' : '', pending, closed: a.status === 'Confirmed', mine: acts, since: a.confirmedAt || a.at, open: "PIPE.go('skx-skill')" });
+                }));
+                // PPE requests
+                safe(() => (ppeRequests || []).forEach(p => {
+                    const acts = (p.history || []).filter(h => T.isMe(h.by)).map(h => ({ what: h.what, at: h.at }));
+                    const admin = PPEX.isAdmin() && (r === 'hr_admin' || (signedInUser && signedInUser.ppeAdmin)), store = r === 'store' || !!(signedInUser && signedInUser.ppeStore);
+                    const pending = (p.status === 'Pending Admin' && admin) || ((p.status === 'Pending Store' || p.status === 'Partly Issued') && store);
+                    if (!pending && !acts.length) return;
+                    out.push({ type: 'PPE request', id: p.id, title: p.type === 'joining' ? 'Joining: ' + p.name + ' (' + (p.empId || '-') + ')' : 'Requisition ' + p.requisitionId + ': ' + p.position + ' ×' + p.count,
+                        sub: [p.division, (p.items || []).map(i => i.item + ' ×' + i.qty).join(', ')].filter(Boolean).join(' · '), status: p.status,
+                        withWhom: p.status === 'Pending Admin' ? 'Admin (confirm PPE)' : /Pending Store|Partly/.test(p.status) ? 'Store (issue PPE)' : '', pending, closed: !/Pending|Partly/.test(p.status), mine: acts,
+                        since: p.raisedAt, open: "PPEX.view='all';PIPE.go('ppe');setTimeout(function(){PPEX.open('" + p.id + "')},120)" });
+                }));
+                // exit clearances
+                safe(() => (resignations || []).forEach(x => {
+                    const S = EXITX.ST, acts = (x.history || []).filter(h => T.isMe(h.by)).map(h => ({ what: h.what, at: h.iso || h.at }));
+                    const pending = (T.hr() && (x.status === S.HR || x.status === S.PROD)) || (T.line() && x.status === S.SUP && T.inDiv(x.division)) || (x.status === S.HRC && T.ownC(x));
+                    if (!pending && !acts.length) return;
+                    const who = { [S.HR]: 'HR (review)', [S.SUP]: 'Production Supervisor (clearance)', [S.PROD]: 'HR (exit clearance)', [S.HRC]: 'Contractor (confirmation)' }[x.status] || '';
+                    out.push({ type: 'Exit clearance', id: x.id, title: (x.name || '') + ' (' + (x.empId || '') + ')', sub: [x.division, x.contractor].filter(Boolean).join(' · '), status: x.status,
+                        withWhom: who, pending, closed: !who, mine: acts, since: (T.last((x.history || []).map(h => ({ at: h.iso || h.at }))) || {}).at, open: "PIPE.go('exit-clearance')" });
+                }));
+                // help-desk tickets
+                safe(() => (tickets || []).forEach(t => {
+                    const u = SOC.me().user, raised = t.raisedBy === u;
+                    const acts = (t.history || []).filter(h => T.isMe(h.by)).map(h => ({ what: h.action + (h.note ? ': ' + h.note : ''), at: h.at }));
+                    if (raised && !acts.length) acts.push({ what: 'Raised the ticket', at: t.createdAt });
+                    const handles = SOC.isHR() ? (!!t.escalated || /bHRb|Human/i.test(t.toDept || '')) : SOC.myQueues().includes(t.toDept);
+                    const pending = SOC.awaitingConfirm(t) || (!raised && handles && SOC.OPEN(t.status) && t.status !== 'Resolved');
+                    if (!pending && !acts.length) return;
+                    out.push({ type: 'Ticket', id: t.id, title: (t.no || '') + ' · ' + (t.subject || ''), sub: [t.toDept, t.priority].filter(Boolean).join(' · '), status: t.status,
+                        withWhom: t.status === 'Closed' ? '' : t.status === 'Resolved' ? 'Raised by — confirm closure' : (t.toDept || ''), pending, closed: t.status === 'Closed', mine: acts,
+                        since: t.updatedAt || t.createdAt, open: "PIPE.go('tickets');setTimeout(function(){SOC.show('" + t.id + "')},120)" });
+                }));
+                out.forEach(i => { i.lastMine = T.last(i.mine); i.bucket = i.pending ? 'pending' : i.closed ? 'done' : 'fwd'; });
+                return out;
+            },
+
+            render() {
+                const el = document.getElementById('my-activities-body'); if (!el || !currentRole) return;
+                const all = this.items(), by = b => all.filter(i => i.bucket === b);
+                const n = { pending: by('pending').length, fwd: by('fwd').length, done: by('done').length };
+                const tabs = [['pending', 'Pending with me (' + n.pending + ')'], ['fwd', 'Forwarded — in progress (' + n.fwd + ')'], ['done', 'Completed (' + n.done + ')']];
+                const types = this.TYPES.filter(t => all.some(i => i.type === t));
+                if (this.type && !types.includes(this.type)) this.type = '';
+                const q = this.q.toLowerCase();
+                let list = all.filter(i => i.bucket === this.tab && (!this.type || i.type === this.type) && (!q || (i.title + ' ' + i.sub + ' ' + i.status + ' ' + i.withWhom).toLowerCase().includes(q)));
+                list.sort(this.tab === 'pending' || this.tab === 'fwd' ? (a, b) => this.ts(a.since) - this.ts(b.since) : (a, b) => this.ts((b.lastMine || {}).at) - this.ts((a.lastMine || {}).at));
+
+                // HR: forwarded candidates — supervisor evaluation done / pending
+                const sent = all.filter(i => i.type === 'Candidate' && i.forwardedToSup);
+                const evPend = sent.filter(i => i.status === ST.SUP || i.status === ST.HOLD), evDone = sent.filter(i => /done/.test(i.note));
+                const cards = DASH.grid([DASH.card(n.pending, 'Pending with me', 'waiting for your action'), DASH.card(n.fwd, 'Forwarded — in progress', 'with the next person or department'), DASH.card(n.done, 'Completed', 'finished after your step')]
+                    .concat(this.hr() || sent.length ? [DASH.card(evPend.length, 'Candidates with supervisors', evPend.filter(i => i.wdays > 1).length + ' waiting over 1 working day'), DASH.card(evDone.length, 'Supervisor evaluations done', 'of ' + sent.length + ' candidates you forwarded')] : []));
+
+                const head = this.tab === 'pending' ? ['Type', 'Item', 'Status', 'Waiting', ''] : this.tab === 'fwd' ? ['Type', 'Item', 'Now with', 'Status', 'Days at this step', 'My last step', ''] : ['Type', 'Item', 'Final status', 'My last step', ''];
+                const age = i => { const d = i.type === 'Candidate' ? i.wdays : this.days(i.since); return d == null ? '-' : '<span class="badge ' + (d > 2 ? 'badge-danger' : d > 1 ? 'badge-pending' : 'badge-neutral') + '">' + d + (i.type === 'Candidate' ? ' working' : '') + ' day' + (d === 1 ? '' : 's') + '</span>'; };
+                const item = i => '<b>' + escH(i.title) + '</b>' + (i.sub ? '<div style="font-size:11px;color:var(--aw-muted)">' + escH(i.sub) + '</div>' : '') + (i.note ? '<div style="font-size:12px;margin-top:2px">' + i.note + '</div>' : '');
+                const mine = i => i.lastMine ? escH(i.lastMine.what) + '<div style="font-size:11px;color:var(--aw-muted)">' + (i.lastMine.at ? this.nice(i.lastMine.at) : '') + (i.mine.length > 1 ? ' · ' + i.mine.length + ' steps by you' : '') + '</div>' : '-';
+                const btn = i => '<button type="button" class="action-btn cw-btn-ghost" onclick="' + i.open + '">' + (this.tab === 'pending' ? 'Act' : 'Open') + '</button>';
+                const rows = list.map(i => this.tab === 'pending' ? [escH(i.type), item(i), escH(i.status), age(i), btn(i)]
+                    : this.tab === 'fwd' ? [escH(i.type), item(i), '<b>' + escH(i.withWhom || '-') + '</b>', escH(i.status), age(i), mine(i), btn(i)]
+                        : [escH(i.type), item(i), escH(i.status), mine(i), btn(i)]);
+                const empty = { pending: 'Nothing is waiting for you.', fwd: 'Nothing you forwarded is still in progress.', done: 'Nothing completed yet.' }[this.tab];
+
+                el.innerHTML = '<p class="cw-hint">Everything waiting for you, everything you passed on to the next person, and everything finished after your step — from requisitions, candidates, OT, skill assessments, PPE, exit clearances and tickets. Use <b>Act</b> or <b>Open</b> to go to the item; the approval steps themselves are unchanged.</p>' + cards +
+                    '<div class="cw-filter" style="margin:10px 0">' + tabs.map(([k, l]) => '<button type="button" class="' + (this.tab === k ? 'on' : '') + '" onclick="TRACK.tab=\'' + k + '\';TRACK.render()">' + l + '</button>').join('') + '</div>' +
+                    '<div class="mini-form" style="grid-template-columns:repeat(3,1fr)"><div class="form-group"><label>Type</label><select onchange="TRACK.type=this.value;TRACK.render()"><option value="">All types</option>' +
+                    types.map(t => '<option' + (t === this.type ? ' selected' : '') + '>' + escH(t) + '</option>').join('') + '</select></div>' +
+                    '<div class="form-group"><label>Search</label><input type="text" id="trk-q" value="' + escH(this.q) + '" placeholder="Name, ID, department…" oninput="TRACK.q=this.value;clearTimeout(TRACK._t);TRACK._t=setTimeout(function(){TRACK.render();var e=document.getElementById(\'trk-q\');if(e){e.focus();e.setSelectionRange(e.value.length,e.value.length)}},250)"></div></div>' +
+                    DASH.table(head, rows, empty);
+            },
+            badge() { try { return this.items().filter(i => i.pending).length; } catch (e) { return 0; } }
+        };
+
+        (function () {
+            const ul = document.querySelector('nav ul'), main = document.querySelector('main'), id = 'my-activities';
+            if (ul && !document.querySelector('a[href="#' + id + '"]')) {
+                const li = document.createElement('li'); li.dataset.roles = 'hr_admin,gm_production,production_manager,supervisor,contractor,store';
+                li.innerHTML = '<a href="#' + id + '" class="nav-link" onclick="switchTab(\'' + id + '\')">My Activities</a>';
+                const first = ul.querySelector('li'); if (first && first.nextSibling) ul.insertBefore(li, first.nextSibling); else ul.appendChild(li);
+            }
+            if (main && !document.getElementById(id)) { const d = document.createElement('div'); d.id = id; d.className = 'tab-content'; d.innerHTML = '<h2>My Activities</h2><div id="' + id + '-body"></div>'; main.appendChild(d); }
+            const st = switchTab; switchTab = function (t) { st.apply(this, arguments); if (t === id) try { TRACK.render(); } catch (e) { console.warn(e); } };
+            const rr = SYNC.rerender.bind(SYNC);
+            SYNC.rerender = function () { rr(); const t = document.getElementById(id); if (t && t.classList.contains('active')) try { TRACK.render(); } catch (e) { } };
+        })();
         fetch('/whoami', { cache: 'no-store', credentials: 'same-origin' })
             .then(r => r.ok ? r.json() : Promise.reject(r.status))
             .then(async me => {
