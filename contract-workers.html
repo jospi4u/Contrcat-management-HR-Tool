@@ -7559,7 +7559,7 @@
                         (conf ? '<p style="font-size:12px">Interview confirmed for <b>' + escH(P.nice(si.scheduled)) + (si.time ? ' at ' + escH(si.time) : '') + '</b>' + (this.supAcked(c) ? ' · the contractor has lined up the candidate' : ' · waiting for the contractor to line up the candidate') + '.</p>' +
                             '<div class="section-header">Interview result</div><div class="cw-decision"><div class="form-group"><label>Skill grade</label>' + P.gradeSel('pp-grade', c.recommendedGrade || c.skill || req.skill) + '</div><div class="form-group" style="flex:1;min-width:260px"><label>Interview comments and observations *</label><textarea id="pp-rem" rows="2"></textarea></div>' + P.delayField(c) + '</div>' +
                             chk('pp-docs', 'I have seen the candidate\'s documents') +
-                            '<div class="cw-decision">' + btn('Selected — send to HR Officer', 'sup-select') + (s === ST.HOLD ? '' : btn('Hold / further discussion', 'sup-hold', 'cw-btn-ghost')) + btn('Rejected', 'sup-reject', 'cw-btn-danger') + '</div>'
+                            '<div class="cw-decision">' + btn('Selected — send to Production Manager', 'sup-select') + (s === ST.HOLD ? '' : btn('Hold / further discussion', 'sup-hold', 'cw-btn-ghost')) + btn('Rejected', 'sup-reject', 'cw-btn-danger') + '</div>'
                             : '<p style="font-size:12px;color:var(--aw-muted)">Confirm the date first; record the result after the interview.</p>');
                 }
                 if (own && s === ST.SUP) { const si = c.supInterview || {};
@@ -7573,6 +7573,7 @@
                     const basic = fin.basicDa || std.basicDa, hra = fin.hra != null ? +fin.hra : std.hra;
                     return '<div class="section-header">HR Officer — re-verify and finalise</div>' + (s === ST.CLAR ? '<div class="access-note">HR Head asked for clarification: <b>' + escH((c.headDecision || {}).remarks || '') + '</b></div>' : '') +
                         (c.supInterview && c.supInterview.result ? '<p style="font-size:12px">Supervisor: <b>' + escH(c.supInterview.result) + '</b>' + (c.supInterview.grade ? ', grade ' + escH(c.supInterview.grade) : '') + '</p>' : '') +
+                        (c.pmReview && c.pmReview.result ? '<p style="font-size:12px">Production Manager: <b>' + escH(c.pmReview.result) + '</b>' + (c.pmReview.grade ? ', grade ' + escH(c.pmReview.grade) : '') + ' · ' + escH(c.pmReview.by || '') + '</p>' : '') +
                         ['All interview feedback verified', 'Documents re-verified (CV, educational certificates, Aadhaar)', 'Recommended skill grade checked (' + escH(c.recommendedGrade || '-') + ')', 'Suitable for the approved requisition ' + escH(c.requisitionId)].map(t => '<label style="display:block;font-weight:normal;text-transform:none;letter-spacing:0"><input type="checkbox" class="pp-chk" style="width:auto"> ' + t + '</label>').join('') +
                         '<div class="cw-decision"><div class="form-group" style="flex:1;min-width:200px"><label>Designation *</label><input type="text" id="pp-desig" value="' + escH(fin.designation || req.position || c.position || '') + '"></div><div class="form-group"><label>Skill grade</label>' + P.gradeSel('pp-grade', grade).replace('<select ', '<select onchange="PIPE.fillSalary()" ') + '</div></div>' +
                         '<div class="cw-decision"><div class="form-group"><label>Basic + DA (₹/month)</label><input type="number" id="pp-basic" value="' + basic + '" oninput="PIPE.grossCalc()"></div><div class="form-group"><label>HRA (₹/month)</label><input type="number" id="pp-hra" value="' + hra + '" oninput="PIPE.grossCalc()"></div><div class="form-group"><label>Fixed gross</label><input type="text" id="pp-gross" readonly value="' + (basic + hra) + '"></div></div>' +
@@ -7640,7 +7641,7 @@
                         const res = what === 'sup-hold' ? 'Hold' : 'Selected', g = P.val('pp-grade');
                         const si = Object.assign({}, c.supInterview, { comments: rem, grade: g, docsVerified: !!(document.getElementById('pp-docs') || {}).checked, result: res, by: me, at, date: P.day(), delay });
                         return what === 'sup-hold' ? P.move(c, ST.HOLD, 'Supervisor: on hold / further discussion', { supInterview: si }, rem)
-                            : P.move(c, ST.HRV, 'Supervisor interview: selected, grade ' + g + ' — sent to the HR Officer', { recommendedGrade: g, supInterview: si }, rem);
+                            : P.move(c, ST.PM, 'Supervisor interview: selected, grade ' + g + ' — forwarded to the Production Manager for approval', { recommendedGrade: g, supInterview: si }, rem);
                     }
                     case 'hrv-forward': {
                         if (r !== 'hr_admin') return;
@@ -9331,6 +9332,104 @@
             const st = switchTab; switchTab = function (t) { st.apply(this, arguments); if (t === id) try { RECX.render(); } catch (e) { console.warn(e); } };
             const rr = SYNC.rerender.bind(SYNC);
             SYNC.rerender = function () { rr(); const t = document.getElementById(id); if (t && t.classList.contains('active')) try { RECX.render(); } catch (e) { } };
+        })();
+        /* ===== 12-step recruitment workflow timeline (candidate panel) — view only, replaces the old timeline table ===== */
+        var WFL = {
+            ts(v) { return TRACK.ts(v); },
+            day(v) { const t = this.ts(v); return t ? DASH.iso(new Date(t)) : ''; },
+            when(v) {
+                if (!v) return '';
+                if (/^\d{4}-\d{2}-\d{2}$/.test(String(v))) return SOC.nice(v);
+                const t = this.ts(v); if (!t) return String(v);
+                return new Date(t).toLocaleString('en-IN', { day: '2-digit', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' });
+            },
+            // working days (Mon–Sat, not holidays) between two moments
+            wd(a, b) {
+                const x = this.day(a), y = this.day(b); if (!x || !y) return '';
+                if (y <= x) return 0;
+                const hol = new Set((holidaysList || []).map(h => h.date)); let d = new Date(x + 'T00:00:00'), n = 0; const end = new Date(y + 'T00:00:00');
+                while (d < end) { d.setDate(d.getDate() + 1); if (d.getDay() !== 0 && !hol.has(DASH.iso(d))) n++; } return n;
+            },
+            hist(c, re) { return (c.history || []).filter(x => re.test(x.what || '')).slice(-1)[0]; },
+            steps(c) {
+                const s = c.status, req = requisitions.find(r => r.id === c.requisitionId);
+                const hi = c.hrInterview || {}, si = c.supInterview || {}, pm = c.pmReview || {}, hv = c.hrVerification || {}, hd = c.headDecision || {}, jn = c.joining || {}, pj = c.proposedJoin;
+                const t = req ? REQREVIEW.trail(req) : [], get = st => t.filter(x => x.stage === st).slice(-1)[0];
+                const raised = t[0] || {}, rpm = get('Production Manager'), rgm = get('GM Production'), rhr = get('HR');
+                const acc = req && typeof WF2 !== 'undefined' ? WF2.accepted(req.id, c.contractor) : null;
+                const first = (c.history || [])[0] || {};
+                const fwd = this.hist(c, /sent to Supervisor|forwarded to the Production Supervisor/i);
+                const pastSup = !!(si.result && si.result !== 'Hold') || [ST.PM, ST.HRV, ST.CLAR, ST.HEAD, ST.APPR, ST.JOINED, ST.NOTJ, ST.ONB, ST.REJ_PM, ST.REJ_HEAD].includes(s);
+                const pastHR = !!fwd || pastSup || [ST.SUP, ST.HOLD, ST.REJ_SUP].includes(s);
+                const approved = hd.result === 'Approved' || [ST.APPR, ST.JOINED, ST.NOTJ, ST.ONB].includes(s);
+                const hrRejLate = s === ST.REJ_HR && pastSup;
+                const pendDuty = s === ST.ONB && c.flow2 && !c.reportedDuty;
+                const st = (done, now, stop) => stop ? 'stop' : done ? 'done' : now ? 'now' : 'next';
+                const join = (...a) => a.filter(Boolean).join(' · ');
+                const out = [];
+                const add = (label, dept, state, at, by, note) => out.push({ label, dept, state, at, by, note });
+
+                add('Requisition raised by the Production Supervisor', 'Production', req ? 'done' : 'next', req ? (raised.at || req.date) : '', req ? (raised.by || req.raisedBy || '') : '',
+                    req ? join(req.id, req.position, req.division, req.count ? req.count + ' needed' : '') : 'Not linked to a requisition (' + (c.requisitionId || '-') + ')');
+                const reqOk = req && req.status === 'Approved';
+                add('HR acknowledged the requisition and assigned the contractor', 'HR', req ? st(reqOk, /^Pending/.test(req.status || ''), req.status === 'Rejected') : 'next',
+                    reqOk ? ((rhr && rhr.at) || req.assignedOn || '') : '', rhr ? rhr.by : '',
+                    req ? join((req.assignedContractors || []).length ? 'Assigned: ' + req.assignedContractors.join(', ') : '', rpm ? 'HOD ' + (rpm.decision || '').toLowerCase() + (rpm.at ? ' ' + this.when(rpm.at) : '') : '', rgm ? 'GM ' + (rgm.decision || '').toLowerCase() + (rgm.at ? ' ' + this.when(rgm.at) : '') : '', /^Pending/.test(req.status || '') ? req.status : '') : '');
+                add('Contractor acknowledged and submitted the candidate\'s documents', 'Contractor', s === ST.RET ? 'now' : 'done',
+                    first.iso || first.at || c.submittedOn || '', c.contractor || '',
+                    join(acc ? 'Requisition accepted ' + this.when(acc.acceptedAt) : '', s === ST.RET ? 'Sent back by HR to correct: ' + (c.hrRemarks || '') : '', c.remarks ? 'Remarks: ' + c.remarks : ''));
+                add('HR verified the documents and interviewed the candidate', 'HR', st(pastHR || (hi.result && s !== ST.REJ_HR), [ST.SUB, ST.HRSCH].includes(s), s === ST.REJ_HR && !pastSup),
+                    hi.result ? (hi.at || hi.date) : c.docVerified ? c.docVerified.at : '', hi.result ? hi.by : c.docVerified ? c.docVerified.by : '',
+                    join(c.docVerified ? 'Documents verified by ' + c.docVerified.by : '', hi.scheduled ? 'Interview ' + SOC.nice(hi.scheduled) + (hi.time ? ' ' + hi.time : '') : '', hi.result ? 'Result: ' + hi.result : '', s === ST.REJ_HR && !pastSup && c.rejection ? 'Rejected: ' + c.rejection.reason : ''));
+                add('HR forwarded the candidate to the Production Supervisor', 'HR', pastHR ? 'done' : 'next',
+                    fwd ? (fwd.iso || fwd.at) : '', fwd ? fwd.by : '', hi.comments ? 'HR comments: ' + hi.comments : '');
+                add('Production Supervisor reviewed and forwarded to the Production Manager', 'Production (' + (c.division || '-') + ')', st(pastSup, [ST.SUP, ST.HOLD].includes(s), s === ST.REJ_SUP),
+                    si.result && si.result !== 'Hold' ? si.at : '', si.result ? si.by : '',
+                    join(si.scheduled ? 'Interview ' + SOC.nice(si.scheduled) + (si.time ? ' ' + si.time : '') : s === ST.SUP ? 'Interview date not confirmed yet' : '', si.result ? 'Result: ' + si.result + (si.grade ? ', grade ' + si.grade : '') : '', si.comments ? 'Comments: ' + si.comments : ''));
+                const pmSkipped = !c.pmReview && pastSup && s !== ST.PM && s !== ST.REJ_PM;
+                add('Production Manager approved — sent automatically to the HR Office', 'Production Manager', pmSkipped ? 'skip' : st(pm.result === 'Approved', s === ST.PM, s === ST.REJ_PM),
+                    pm.at || '', pm.by || '', pmSkipped ? 'Not used — this candidate went through before the Production Manager step was added' : join(pm.grade ? 'Grade ' + pm.grade : '', pm.extraInterview ? 'Additional interview held' : '', pm.comments ? 'Comments: ' + pm.comments : ''));
+                const hvDone = !!hv.by && [ST.HEAD, ST.APPR, ST.JOINED, ST.NOTJ, ST.ONB, ST.REJ_HEAD].includes(s);
+                add('HR Office reviewed and confirmed — forwarded to the HR Head', 'HR Office', st(hvDone, [ST.HRV, ST.CLAR].includes(s), hrRejLate),
+                    hv.at || '', hv.by || '', join(s === ST.CLAR ? 'HR Head asked: ' + (hd.remarks || '') : '', c.hrFinal && c.hrFinal.designation ? c.hrFinal.designation + ', grade ' + c.hrFinal.grade : '', hv.comments ? 'Notes: ' + hv.comments : ''));
+                add('HR Head finalised the skill level and salary and approved', 'HR Head', st(approved, s === ST.HEAD, s === ST.REJ_HEAD),
+                    approved || s === ST.REJ_HEAD ? hd.at : '', approved || s === ST.REJ_HEAD ? hd.by : '',
+                    join(hd.designation, hd.grade ? 'Grade ' + hd.grade : '', hd.salary && SALX.indiv() ? 'Gross ₹' + (+hd.salary.gross).toLocaleString('en-IN') + '/month' : '', s === ST.REJ_HEAD ? 'Rejected: ' + (hd.remarks || '') : ''));
+                add('Contractor notified automatically — confirmed for onboarding', 'App (automatic)', approved ? 'done' : 'next', approved ? hd.at : '', approved ? 'Sent to ' + (c.contractor || 'the contractor') : '', '');
+                const onbDone = s === ST.ONB && !pendDuty;
+                add('Onboarding', 'Contractor, HR & Supervisor', st(onbDone, [ST.APPR, ST.JOINED].includes(s) || pendDuty, s === ST.NOTJ),
+                    onbDone ? (c.reportedDuty ? c.reportedDuty.at : jn.at || jn.date) : '', onbDone ? (c.reportedDuty ? c.reportedDuty.by : jn.by) : '',
+                    join(pj ? 'Joining date proposed ' + SOC.nice(pj.date) + ' by ' + pj.by : approved ? 'Waiting for the contractor\'s joining date' : '', jn.date ? (jn.status || 'Joined') + ' ' + SOC.nice(jn.date) : '', c.workerEmpId ? 'Employee ID ' + c.workerEmpId : '', pendDuty ? 'Reported for duty: waiting for the Supervisor' : c.reportedDuty ? 'Reported for duty' : ''));
+                return out;
+            },
+            table(c) {
+                const steps = this.steps(c), owner = PIPE.owner(c), days = PIPE.wdays(PIPE.stageSince(c));
+                let prev = '';
+                const rows = steps.map((x, i) => {
+                    const col = x.state === 'done' ? '#2bb673' : x.state === 'now' ? (days > 2 ? '#f85149' : '#d29922') : x.state === 'stop' ? '#f85149' : 'var(--aw-muted)';
+                    const lbl = x.state === 'done' ? '✓ Done' : x.state === 'stop' ? '✕ Stopped' : x.state === 'skip' ? '– Not used' : x.state === 'now' ? '● Pending' + (owner ? ' with ' + owner : '') : '○ Not yet';
+                    let took = '-';
+                    if (x.state === 'done' && x.at) { const g = prev ? this.wd(prev, x.at) : ''; took = g === '' ? '-' : g; prev = x.at; }
+                    if (x.state === 'now') took = days > 2 ? '<b style="color:#f85149">RED FLAG · ' + days + '</b>' : String(days);
+                    return '<tr' + (x.state === 'now' ? ' style="background:rgba(210,153,34,.08)"' : '') + '><td>' + (i + 1) + '</td>' +
+                        '<td class="text-left" style="white-space:normal;min-width:220px"><b' + (x.state === 'next' || x.state === 'skip' ? ' style="opacity:.6"' : '') + '>' + escH(x.label) + '</b><div style="font-size:11px;color:var(--aw-muted)">' + escH(x.dept) + '</div></td>' +
+                        '<td style="color:' + col + ';font-weight:600;white-space:normal;min-width:110px">' + escH(lbl) + '</td>' +
+                        '<td style="white-space:nowrap">' + escH(this.when(x.at) || '-') + '</td><td>' + took + '</td>' +
+                        '<td class="text-left" style="white-space:normal;min-width:240px;font-size:11px">' + escH([x.by, x.note].filter(Boolean).join(' — ')) + '</td></tr>';
+                }).join('');
+                return '<p style="font-size:12px;color:var(--aw-muted);margin:4px 0">Working days are counted Monday–Saturday, without holidays. A step pending for more than 2 working days shows a RED FLAG.</p>' +
+                    '<div class="table-wrapper"><table style="width:100%"><thead><tr><th>#</th><th>Step</th><th>Status</th><th>Date &amp; time</th><th>Working days taken</th><th>By / notes</th></tr></thead><tbody>' + rows + '</tbody></table></div>';
+            },
+            log(c) {
+                const h = c.history || [];
+                if (!h.length) return '';
+                return '<details style="margin:8px 0"><summary style="cursor:pointer;font-size:12px;color:var(--aw-gold)">Full history — every action (' + h.length + ')</summary><div class="table-wrapper"><table style="width:100%"><thead><tr><th>When</th><th>What happened</th><th>By / remarks</th></tr></thead><tbody>' +
+                    h.map(x => '<tr><td style="white-space:nowrap">' + escH(this.when(x.iso || x.at) || '-') + '</td><td class="text-left" style="white-space:normal">' + escH(x.what) + '</td><td class="text-left" style="white-space:normal;font-size:11px">' + escH(x.by + (x.remarks ? ' — ' + x.remarks : '')) + '</td></tr>').join('') +
+                    '</tbody></table></div></details>';
+            }
+        };
+        (function () {
+            PIPE.timeline = function (c) { return WFL.table(c) + WFL.log(c); };
         })();
         fetch('/whoami', { cache: 'no-store', credentials: 'same-origin' })
             .then(r => r.ok ? r.json() : Promise.reject(r.status))
