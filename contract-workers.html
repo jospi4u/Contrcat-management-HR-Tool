@@ -9194,6 +9194,144 @@
                 if (e.lvl === 'red' && c && !/^RED FLAG|24 hours/.test(e.text) && PIPE.owner(c) && PIPE.wdays(PIPE.stageSince(c)) > 2) e.text = 'RED FLAG (over 2 working days): ' + e.text;
             }); return out; };
         })();
+
+        /* ---------- Recruitment: requisition workflow, candidates waiting for interview, selected candidates (view and track; every login sees only its own department) ---------- */
+        var RECX = {
+            tab: 'req', div: '', q: '', closed: false,
+            hr() { return currentRole === 'hr_admin'; },
+            all() { return currentRole === 'hr_admin' || currentRole === 'gm_production'; },
+            divs() { return TRACK.divs(); },
+            con() { return currentRole === 'contractor' ? currentContractorName : ''; },
+            reqVisible(r) {
+                if (this.all()) return true;
+                if (currentRole === 'contractor') return (r.assignedContractors || []).some(a => cw_normJs(a) === cw_normJs(this.con()));
+                return this.divs().includes(r.division);
+            },
+            candVisible(c) {
+                if (this.all()) return true;
+                if (currentRole === 'contractor') return cw_normJs(c.contractor) === cw_normJs(this.con());
+                return this.divs().includes(c.division);
+            },
+            when(v) { return v ? TRACK.nice(v) : ''; },
+            age(since) { const t = TRACK.ts(since); return t && t <= Date.now() ? PIPE.wdays(new Date(t).toISOString()) : 0; },
+            // one chip per step: done (green), now (amber, red after 2 working days), stopped (red), next (grey)
+            chips(steps) {
+                return '<div style="display:flex;flex-wrap:wrap;gap:4px;align-items:stretch;min-width:560px;max-width:820px">' + steps.map((s, i) => {
+                    const col = s.state === 'done' ? '#2bb673' : s.state === 'now' ? (s.late ? '#f85149' : '#d29922') : s.state === 'stop' ? '#f85149' : 'var(--aw-muted)';
+                    const icon = s.state === 'done' ? '✓' : s.state === 'now' ? '●' : s.state === 'stop' ? '✕' : '○';
+                    return (i ? '<span style="color:var(--aw-muted);align-self:center">›</span>' : '') + '<div style="border:1px solid ' + col + ';border-radius:6px;padding:3px 6px;font-size:11px;min-width:92px;opacity:' + (s.state === 'next' ? '.6' : '1') + '">' +
+                        '<div style="color:' + col + ';font-weight:600">' + icon + ' ' + escH(s.label) + '</div><div style="color:var(--aw-muted);font-size:10px">' + escH(s.dept) + '</div>' +
+                        (s.info ? '<div style="font-size:10px;margin-top:1px">' + s.info + '</div>' : '') + '</div>';
+                }).join('') + '</div>';
+            },
+            nowBadge(days) { return days > 2 ? '<b style="color:#f85149">RED FLAG · ' + days + ' days</b>' : days === 2 ? '<b style="color:#d29922">2 days · due today</b>' : (days ? days + ' day · 1 left' : 'today'); },
+
+            /* ----- requisitions ----- */
+            reqSteps(r) {
+                const t = REQREVIEW.trail(r), get = st => t.filter(x => x.stage === st).slice(-1)[0];
+                const raised = t[0] || {}, pm = get('Production Manager'), gm = get('GM Production'), hr = get('HR');
+                const cands = candidates.filter(c => c.requisitionId === r.id), n = +r.count || 0;
+                const sel = cands.filter(c => [ST.HRV, ST.CLAR, ST.HEAD, ST.APPR, ST.JOINED, ST.ONB, ST.PM].includes(c.status) || /Selected/.test(c.status || '')).length;
+                const joined = cands.filter(c => [ST.JOINED, ST.ONB].includes(c.status) || /Joined/.test(c.status || '')).length;
+                const cons = r.assignedContractors || [], acc = cons.filter(c => WF2.accepted(r.id, c)).length;
+                const days = this.age(r.statusAt || (t[t.length - 1] || {}).at || r.date);
+                const step = (label, dept, done, now, stop, info) => ({ label, dept, state: stop ? 'stop' : done ? 'done' : now ? 'now' : 'next', late: now && days > 2, info });
+                const who = x => x ? escH(x.by || '') + (x.at ? ' · ' + this.when(x.at) : '') : '';
+                const s = [step('Raised', 'Department', true, false, false, who(raised))];
+                const pmUsed = !!pm || r.status === 'Pending PM Approval';
+                if (pmUsed) s.push(step('HOD approval', 'Production Manager', pm && pm.decision === 'Approved', r.status === 'Pending PM Approval', pm && pm.decision === 'Rejected', pm ? who(pm) : r.status === 'Pending PM Approval' ? this.nowBadge(days) : ''));
+                if (r.type === 'New' || gm) s.push(step('GM approval', 'GM Production', gm && gm.decision === 'Approved', r.status === 'Pending GM Approval', gm && gm.decision === 'Rejected', gm ? who(gm) : r.status === 'Pending GM Approval' ? this.nowBadge(days) : ''));
+                const hrOk = r.status === 'Approved' || (hr && /^Approved/.test(hr.decision));
+                s.push(step('HR approval & contractor', 'HR', hrOk, r.status === 'Pending HR Approval', r.status === 'Rejected' && hr && hr.decision === 'Rejected', hrOk ? escH(cons.join(', ') || '') + (hr ? '<br>' + who(hr) : '') : r.status === 'Pending HR Approval' ? this.nowBadge(days) : ''));
+                if (r.status === 'Rejected') return s;
+                s.push(step('Contractor accepted', 'Contractor', cons.length && acc === cons.length, hrOk && acc < cons.length, false, cons.length ? acc + ' of ' + cons.length : ''));
+                s.push(step('Candidates submitted', 'Contractor', n && cands.length >= n, hrOk && cands.length < n, false, cands.length + ' of ' + n));
+                s.push(step('Selected', 'HR & Production', n && sel >= n, hrOk && cands.length > 0 && sel < n, false, sel + ' of ' + n));
+                s.push(step('Joined', 'Contractor & HR', n && joined >= n, hrOk && sel > 0 && joined < n, false, joined + ' of ' + n));
+                return s;
+            },
+            reqDone(r) { if (r.status === 'Rejected') return true; const n = +r.count || 0; return r.status === 'Approved' && n > 0 && candidates.filter(c => c.requisitionId === r.id && ([ST.JOINED, ST.ONB].includes(c.status) || /Joined/.test(c.status || ''))).length >= n; },
+
+            /* ----- candidates ----- */
+            WAIT() { return [ST.SUB, ST.RET, ST.HRSCH, ST.SUP, ST.HOLD]; },
+            SEL() { return [ST.PM, ST.HRV, ST.CLAR, ST.HEAD, ST.APPR, ST.JOINED, ST.ONB, ST.NOTJ]; },
+            candSteps(c) {
+                const s = c.status, days = PIPE.wdays(PIPE.stageSince(c)), hi = c.hrInterview || {}, si = c.supInterview || {}, pm = c.pmReview || {}, hv = c.hrVerification || {}, hd = c.headDecision || {}, jn = c.joining || {};
+                const first = (c.history || [])[0] || {};
+                const defs = [
+                    ['Submitted', 'Contractor', [ST.RET], [], escH(c.contractor || '') + (first.iso || first.at ? ' · ' + this.when(first.iso || first.at) : '')],
+                    ['Document check', 'HR', [ST.SUB], [], c.docVerified ? 'Verified · ' + escH(c.docVerified.by || '') : s === ST.RET ? 'Sent back to contractor' : ''],
+                    ['HR interview', 'HR', [ST.HRSCH], [ST.REJ_HR], hi.result ? escH(hi.result) + ' · ' + escH(hi.by || '') + (hi.date ? ' · ' + SOC.nice(hi.date) : '') : hi.scheduled ? 'Set for ' + SOC.nice(hi.scheduled) + (hi.time ? ' ' + escH(hi.time) : '') : ''],
+                    ['Supervisor interview', 'Production (' + (c.division || '-') + ')', [ST.SUP, ST.HOLD], [ST.REJ_SUP], si.result ? escH(si.result) + (si.grade ? ', grade ' + escH(si.grade) : '') + ' · ' + escH(si.by || '') : si.scheduled ? 'Set for ' + SOC.nice(si.scheduled) + (si.time ? ' ' + escH(si.time) : '') : s === ST.SUP ? 'Date not confirmed yet' : '']
+                ];
+                if (c.pmReview || s === ST.PM || s === ST.REJ_PM) defs.push(['HOD review', 'Production Manager', [ST.PM], [ST.REJ_PM], pm.result ? escH(pm.result) + ' · ' + escH(pm.by || '') : pm.grade ? 'Approved, grade ' + escH(pm.grade) + ' · ' + escH(pm.by || '') : '']);
+                defs.push(['HR verification', 'HR', [ST.HRV, ST.CLAR], [], hv.by ? 'Done · ' + escH(hv.by) : s === ST.CLAR ? 'Clarification asked' : '']);
+                defs.push(['HR Head approval', 'HR Head', [ST.HEAD], [ST.REJ_HEAD], hd.result ? escH(hd.result) + ' · ' + escH(hd.by || '') : '']);
+                defs.push(['Joining', 'Contractor', [ST.APPR, ST.JOINED], [ST.NOTJ], jn.date ? escH(jn.status || 'Joined') + ' · ' + SOC.nice(jn.date) : c.proposedJoin ? 'Proposed ' + SOC.nice(c.proposedJoin.date) : '']);
+                const pendDuty = s === ST.ONB && c.flow2 && !c.reportedDuty;
+                defs.push(['Onboarded', c.flow2 ? 'HR & Supervisor' : 'HR', pendDuty ? [ST.ONB] : [], [], c.workerEmpId ? 'Emp ID ' + escH(c.workerEmpId) + (pendDuty ? ' · duty report pending' : '') : '']);
+                let at = defs.findIndex(d => d[2].includes(s) || d[3].includes(s));
+                const finished = s === ST.ONB && !pendDuty;
+                if (at < 0) at = finished ? defs.length : 0;
+                return defs.map((d, i) => ({ label: d[0], dept: d[1], info: d[4] || (i === at && !d[3].includes(s) ? this.nowBadge(days) : ''),
+                    state: finished || i < at ? 'done' : i === at ? (d[3].includes(s) ? 'stop' : 'now') : 'next', late: i === at && days > 2 }));
+            },
+            candClosed(c) { return [ST.REJ_HR, ST.REJ_SUP, ST.REJ_PM, ST.REJ_HEAD, ST.NOTJ].includes(c.status) || (c.status === ST.ONB && !(c.flow2 && !c.reportedDuty)); },
+
+            render() {
+                const el = document.getElementById('recx-body'); if (!el || !currentRole) return;
+                const reqs = requisitions.filter(r => this.reqVisible(r)), cands = candidates.filter(c => this.candVisible(c));
+                const divOpts = Array.from(new Set(reqs.map(r => r.division).concat(cands.map(c => c.division)).filter(Boolean))).sort();
+                if (this.div && !divOpts.includes(this.div)) this.div = '';
+                const q = this.q.toLowerCase(), fit = (d, txt) => (!this.div || d === this.div) && (!q || txt.toLowerCase().includes(q));
+                const openR = reqs.filter(r => !this.reqDone(r)), wait = cands.filter(c => this.WAIT().includes(c.status)), sel = cands.filter(c => this.SEL().includes(c.status) || c.status === ST.ONB);
+                const lateR = openR.filter(r => /^Pending/.test(r.status) && this.age(r.statusAt || r.date) > 2).length;
+                const lateW = wait.filter(c => PIPE.owner(c) && PIPE.wdays(PIPE.stageSince(c)) > 2).length;
+                const selOpen = sel.filter(c => !this.candClosed(c)), lateS = selOpen.filter(c => PIPE.owner(c) && PIPE.wdays(PIPE.stageSince(c)) > 2).length;
+                const tabs = [['req', 'Manpower requisition workflow (' + openR.length + ')'], ['wait', 'Candidates waiting for interview (' + wait.length + ')'], ['sel', 'Selected candidates (' + selOpen.length + ')']];
+                const scope = this.all() ? 'all departments' : currentRole === 'contractor' ? 'requisitions assigned to you and your candidates' : 'your department: ' + this.divs().join(', ');
+                let body = '';
+                if (this.tab === 'req') {
+                    const list = (this.closed ? reqs : openR).filter(r => fit(r.division, [r.id, r.position, r.division, r.status, (r.assignedContractors || []).join(' ')].join(' '))).sort((a, b) => String(b.date || '').localeCompare(String(a.date || '')));
+                    body = DASH.table(['Requisition', 'Department', 'Progress — each department\'s step', 'Now with', ''], list.map(r => ['<b>' + escH(r.id) + '</b><div style="font-size:11px">' + escH(r.position || '') + ' ×' + escH(String(r.count || '')) + '</div><div style="font-size:10px;color:var(--aw-muted)">' + escH(r.type || '') + ' · ' + escH(r.date || '') + '</div>',
+                        escH(r.division || '-'), this.chips(this.reqSteps(r)), '<b>' + escH(this.reqDone(r) ? (r.status === 'Rejected' ? 'Closed (rejected)' : 'Completed') : REQREVIEW.nextStage(r)) + '</b>',
+                        '<button type="button" class="action-btn cw-btn-ghost" onclick="PIPE.go(\'requisition-tracker\');setTimeout(function(){REQREVIEW.open(\'' + escH(r.id) + '\')},80)">Open</button>']), 'No requisitions to show.');
+                } else {
+                    const base = this.tab === 'wait' ? wait.concat(this.closed ? cands.filter(c => [ST.REJ_HR, ST.REJ_SUP].includes(c.status)) : []) : (this.closed ? sel.concat(cands.filter(c => [ST.REJ_PM, ST.REJ_HEAD].includes(c.status))) : selOpen);
+                    const list = base.filter(c => fit(c.division, [c.name, c.id, c.position, c.division, c.contractor, c.status].join(' '))).sort((a, b) => PIPE.wdays(PIPE.stageSince(b)) - PIPE.wdays(PIPE.stageSince(a)));
+                    body = DASH.table(['Candidate', 'Division', 'Contractor', 'Progress — each department\'s step', 'Now with', ''], list.map(c => {
+                        const req = requisitions.find(r => r.id === c.requisitionId);
+                        return ['<b>' + escH(c.name) + '</b><div style="font-size:11px">' + escH(c.position || (req && req.position) || '') + '</div><div style="font-size:10px;color:var(--aw-muted)">' + escH(c.id) + (c.requisitionId ? ' · ' + escH(c.requisitionId) : '') + '</div>',
+                            escH(c.division || (req && req.division) || '-'), escH(c.contractor || '-'), this.chips(this.candSteps(c)),
+                            '<b>' + escH(PIPE.owner(c) || (this.candClosed(c) ? c.status : '-')) + '</b>' + (PIPE.owner(c) ? '<div style="font-size:11px">' + this.nowBadge(PIPE.wdays(PIPE.stageSince(c))) + '</div>' : ''),
+                            '<button type="button" class="action-btn cw-btn-ghost" onclick="PIPE.openCand(\'' + escH(c.id) + '\')">Open</button>'];
+                    }), this.tab === 'wait' ? 'No candidates waiting for interview.' : 'No selected candidates yet.');
+                }
+                el.innerHTML = '<p class="cw-hint">Track every step of recruitment and which department has finished its part. You see <b>' + escH(scope) + '</b>. Use <b>Open</b> to act; the approval steps are unchanged. A step waiting more than 2 working days shows a <b style="color:#f85149">RED FLAG</b>.</p>' +
+                    DASH.grid([DASH.card(openR.length, 'Open requisitions', lateR ? '<b style="color:#f85149">' + lateR + ' approval(s) over 2 days</b>' : 'approvals on time'),
+                        DASH.card(wait.length, 'Waiting for interview', lateW ? '<b style="color:#f85149">' + lateW + ' over 2 working days</b>' : 'none overdue'),
+                        DASH.card(selOpen.length, 'Selected — joining in progress', lateS ? '<b style="color:#f85149">' + lateS + ' over 2 working days</b>' : 'none overdue'),
+                        DASH.card(cands.filter(c => c.status === ST.ONB).length, 'Onboarded', 'from these requisitions')]) +
+                    '<div class="cw-filter" style="margin:10px 0">' + tabs.map(([k, l]) => '<button type="button" class="' + (this.tab === k ? 'on' : '') + '" onclick="RECX.tab=\'' + k + '\';RECX.render()">' + l + '</button>').join('') + '</div>' +
+                    '<div class="mini-form" style="grid-template-columns:repeat(3,1fr)">' + (divOpts.length > 1 ? '<div class="form-group"><label>Department</label><select onchange="RECX.div=this.value;RECX.render()"><option value="">All my departments</option>' + divOpts.map(d => '<option' + (d === this.div ? ' selected' : '') + '>' + escH(d) + '</option>').join('') + '</select></div>' : '') +
+                    '<div class="form-group"><label>Search</label><input type="text" id="recx-q" value="' + escH(this.q) + '" placeholder="Name, ID, position…" oninput="RECX.q=this.value;clearTimeout(RECX._t);RECX._t=setTimeout(function(){RECX.render();var e=document.getElementById(\'recx-q\');if(e){e.focus();e.setSelectionRange(e.value.length,e.value.length)}},250)"></div>' +
+                    '<div class="form-group"><label style="text-transform:none;letter-spacing:0"><input type="checkbox" style="width:auto"' + (this.closed ? ' checked' : '') + ' onchange="RECX.closed=this.checked;RECX.render()"> Show completed / rejected too</label></div></div>' + body;
+            }
+        };
+
+        (function () {
+            const ul = document.querySelector('nav ul'), main = document.querySelector('main'), id = 'recx';
+            if (ul && !document.querySelector('a[href="#' + id + '"]')) {
+                const li = document.createElement('li'); li.dataset.roles = 'hr_admin,gm_production,production_manager,supervisor,contractor';
+                li.innerHTML = '<a href="#' + id + '" class="nav-link" onclick="switchTab(\'' + id + '\')">Recruitment</a>';
+                const after = document.querySelector('a[href="#my-activities"]'), ref = after ? after.closest('li').nextSibling : null;
+                if (ref) ul.insertBefore(li, ref); else ul.appendChild(li);
+            }
+            if (main && !document.getElementById(id)) { const d = document.createElement('div'); d.id = id; d.className = 'tab-content'; d.innerHTML = '<h2>Recruitment</h2><div id="recx-body"></div>'; main.appendChild(d); }
+            const st = switchTab; switchTab = function (t) { st.apply(this, arguments); if (t === id) try { RECX.render(); } catch (e) { console.warn(e); } };
+            const rr = SYNC.rerender.bind(SYNC);
+            SYNC.rerender = function () { rr(); const t = document.getElementById(id); if (t && t.classList.contains('active')) try { RECX.render(); } catch (e) { } };
+        })();
         fetch('/whoami', { cache: 'no-store', credentials: 'same-origin' })
             .then(r => r.ok ? r.json() : Promise.reject(r.status))
             .then(async me => {
